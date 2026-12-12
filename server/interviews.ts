@@ -74,8 +74,11 @@ export async function bookInterview(input: {
     : [];
   const members = db.listMembers(org.id);
   const interviewers = members.filter((m) => interviewerIds.includes(m.id));
-  if (interviewerIds.length && !interviewers.length) {
-    throw new InterviewInputError('مصاحبه‌گر انتخاب‌شده در این فضای کاری پیدا نشد.', 400);
+  // Every chosen id must be a real member, not just «at least one». A stale id in
+  // the form used to be dropped silently: the meeting was booked without that
+  // interviewer, and nobody was told — the person simply never got an invitation.
+  if (interviewerIds.length && interviewers.length !== new Set(interviewerIds).size) {
+    throw new InterviewInputError('یکی از مصاحبه‌گرهای انتخاب‌شده در این فضای کاری نیست؛ فهرست را دوباره بارگذاری کنید.', 400);
   }
 
   const titleInput = str(body?.title, 160);
