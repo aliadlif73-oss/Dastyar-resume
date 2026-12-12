@@ -184,6 +184,21 @@ async function main() {
     const m1Import = await call('POST', '/api/sourcing/csv', M1, { csv: secretCsv, departmentId: dept.id, jobId: secret.id, openToWorkOnly: true });
     assert(m1Import.status === 200, 'the chosen member can still import into it', `${m1Import.status} ${m1Import.json?.error || ''}`);
 
+    // Reference checks are per candidate: the referee's name and phone number are
+    // personal data of somebody in a funnel this member cannot open.
+    const m2Refs = await call('GET', `/api/references/${candidate.id}`, M2);
+    assert(m2Refs.status === 403, 'the reference case of a hidden candidate is refused', String(m2Refs.status));
+    assert((await call('POST', `/api/references/${candidate.id}/consent`, M2, { note: 'x' })).status === 403, 'and its consent cannot be recorded');
+    const m1Refs = await call('GET', `/api/references/${candidate.id}`, M1);
+    assert(m1Refs.status === 200, 'the chosen member still opens it', String(m1Refs.status));
+    const newReferee = await call('POST', `/api/references/${candidate.id}/referees`, M1, { name: 'حسین رضایی', phone: '09120000000' });
+    assert(newReferee.status === 201, 'and can add a referee', String(newReferee.status));
+    const refereeId = newReferee.json.referees?.[0]?.id || newReferee.json.referee?.id;
+    if (refereeId) {
+      assert((await call('PATCH', `/api/references/referees/${refereeId}`, M2, { name: 'دستکاری' })).status === 403, 'a hidden candidate\'s referee cannot be edited by others');
+      assert((await call('DELETE', `/api/references/referees/${refereeId}`, M2)).status === 403, 'nor deleted');
+    }
+
     const search = await call('GET', `/api/search?q=${encodeURIComponent('مدیر مالی')}`, M2);
     assert(!search.json.jobs.some((j: any) => j.id === secret.id), 'search does not reveal the opening');
     assert(!search.json.candidates.some((c: any) => c.id === candidate.id), 'nor its candidate');

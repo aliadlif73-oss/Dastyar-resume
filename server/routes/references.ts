@@ -12,6 +12,7 @@
 import express from 'express';
 import * as db from '../db';
 import { ctxOf, requireRole } from '../auth';
+import { blockedByResume } from '../job-access';
 import { blockedByBlind } from '../blind';
 import { h, str } from './util';
 import {
@@ -37,6 +38,23 @@ function originOf(req: express.Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
   return `${proto}://${host}`;
+}
+
+/**
+ * A reference check belongs to one candidate, and that candidate belongs to an
+ * opening. If the opening was not shared with this person, the check is not
+ * either — whether it is asked for by resume id or by referee id.
+ */
+function blockedByReference(req: express.Request, res: express.Response, resumeId: string | null | undefined): boolean {
+  if (!resumeId) return false;
+  const { org } = ctxOf(req);
+  return blockedByResume(req, res, db.getResume(org.id, resumeId));
+}
+
+/** Referee ids are opaque; resolve the case they belong to before answering. */
+function blockedByReferee(req: express.Request, res: express.Response, id: string): boolean {
+  const row = db.getReferee(ctxOf(req).org.id, id);
+  return row ? blockedByReference(req, res, row.resumeId) : false;
 }
 
 function fail(res: express.Response, err: unknown) {
@@ -105,6 +123,7 @@ export function referenceRoutes() {
     '/references/:resumeId',
     h(async (req, res) => {
       const { org } = ctxOf(req);
+      if (blockedByReference(req, res, str(req.params.resumeId, 80))) return;
       try {
         const data = caseOf(originOf(req), org.id, str(req.params.resumeId, 80));
         res.json(data);
@@ -119,6 +138,7 @@ export function referenceRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByReference(req, res, str(req.params.resumeId, 80))) return;
       // A reference call names the candidate out loud: blind mode waits for a reveal.
       if (blockedByBlind(org, res)) return;
       try {
@@ -135,6 +155,7 @@ export function referenceRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByReference(req, res, str(req.params.resumeId, 80))) return;
       // A reference call names the candidate out loud: blind mode waits for a reveal.
       if (blockedByBlind(org, res)) return;
       try {
@@ -151,6 +172,7 @@ export function referenceRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByReferee(req, res, str(req.params.id, 80))) return;
       try {
         const row = updateReferee(org.id, str(req.params.id, 80), req.body || {}, { id: user.id, name: user.name });
         res.json({ referee: viewOf(originOf(req), row) });
@@ -165,6 +187,7 @@ export function referenceRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org } = ctxOf(req);
+      if (blockedByReferee(req, res, str(req.params.id, 80))) return;
       try {
         removeReferee(org.id, str(req.params.id, 80));
         res.json({ ok: true });
@@ -179,6 +202,7 @@ export function referenceRoutes() {
     requireRole('member'),
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByReferee(req, res, str(req.params.id, 80))) return;
       try {
         const out = await sendInvitation(org.id, str(req.params.id, 80), originOf(req), { id: user.id, name: user.name });
         res.json({ referee: viewOf(originOf(req), out.referee), emailed: out.emailed });
@@ -193,6 +217,7 @@ export function referenceRoutes() {
     requireRole('member'),
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByReferee(req, res, str(req.params.id, 80))) return;
       try {
         const out = await sendReminder(org.id, str(req.params.id, 80), originOf(req), { id: user.id, name: user.name });
         res.json({ referee: viewOf(originOf(req), out.referee), emailed: out.emailed });
@@ -208,6 +233,7 @@ export function referenceRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByReferee(req, res, str(req.params.id, 80))) return;
       try {
         const row = recordByPhone(org.id, str(req.params.id, 80), req.body || {}, { id: user.id, name: user.name });
         res.json({ referee: viewOf(originOf(req), row) });
