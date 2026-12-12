@@ -805,6 +805,8 @@ const u: JobUnderstanding = {
   const empty = suggestSlots(base, []);
   assert(empty.every((s) => s.busyInterviewerIds.length === 0), 'slots: with nothing booked, every slot is free');
   assert(suggestSlots({ ...base, dateJalali: 'nope' }, busy).length === 0, 'slots: an unreadable date offers nothing rather than guessing');
+  assert(suggestSlots({ ...base, from: '16:00', to: '10:00' }, busy).length === 0, 'slots: a window that ends before it starts offers nothing (not a falsely «full» day)');
+  assert(suggestSlots({ ...base, from: '13:00', to: '13:00' }, busy).length === 0, 'slots: an empty window is empty, not a loop');
 }
 
 

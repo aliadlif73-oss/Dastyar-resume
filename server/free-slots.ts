@@ -129,6 +129,9 @@ export function suggestSlots(query: FreeSlotQuery, busy: BusyRow[]): SlotSuggest
   const windowStart = new Date(fromISO).getTime();
   const windowEnd = new Date(toISO).getTime();
   const now = (query.now || new Date()).getTime();
+  // A window that ends before it starts is a mistake, not «no free time»: the
+  // answer would be an empty list that reads as a fully booked day.
+  if (toISO <= fromISO) return [];
   const interviewerIds = Array.from(new Set(query.interviewerIds.filter(Boolean)));
   const candidateEmail = (query.candidateEmail || '').trim().toLowerCase();
   const limit = Math.max(1, Math.min(96, query.limit || 48));
