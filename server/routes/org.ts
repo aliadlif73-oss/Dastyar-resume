@@ -196,7 +196,20 @@ export function orgRoutes(): express.Router {
     if ((target.role === 'admin' || role === 'admin') && user.role !== 'owner') {
       return res.status(403).json({ error: 'فقط مالک فضای کاری می‌تواند مدیران را تعیین یا تغییر دهد.' });
     }
+    // `updateUser` writes through the record `getUser` handed us, so the old role
+    // has to be remembered before the write.
+    const previousRole = target.role;
     db.updateUser(target.id, { role });
+    // Who made whom an admin is the most important line in a team log: a missed
+    // promotion looks like the change never happened.
+    if (role !== previousRole) {
+      db.logActivity(
+        org.id,
+        actorOf(req),
+        'member.updated',
+        role === 'admin' ? `«${target.name}» را مدیر فضای کاری کرد` : `نقش «${target.name}» را به عضو تیم برگرداند`
+      );
+    }
     res.json({ members: members(org.id, user.id) });
   });
 
