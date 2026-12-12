@@ -247,6 +247,8 @@ async function main() {
     assert((await call('GET', `/api/surveys/${surveyId}`, M2)).status === 403, 'nor by its id');
 
     assert((await call('GET', `/api/background/${candidate.id}`, M2)).status === 403, 'nor the background check of a hidden candidate');
+    // The two analysis passes that finish an opening also hand back its record.
+    assert((await call('POST', `/api/jobs/${secret.id}/calibrate`, M2, { count: 0 })).status === 403, 'nor run the calibration of a hidden opening');
 
     const search = await call('GET', `/api/search?q=${encodeURIComponent('مدیر مالی')}`, M2);
     assert(!search.json.jobs.some((j: any) => j.id === secret.id), 'search does not reveal the opening');

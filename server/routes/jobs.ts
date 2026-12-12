@@ -562,6 +562,9 @@ export function jobRoutes(): express.Router {
       const { org } = ctxOf(req);
       const job = db.getJob(org.id, req.params.id);
       if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // Calibration rewrites the scores of the candidates in this opening and
+      // hands the opening back — the same lock as the board it comes from.
+      if (blockedByJob(req, res, job)) return;
       const count = Math.max(0, Math.min(1000, Number(req.body?.count) || 0));
       const pool = db
         .queryResumes(org.id, { jobId: job.id, pageSize: 100, sort: 'match' })
