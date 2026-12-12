@@ -270,6 +270,12 @@ async function main() {
     assert(Boolean(M), 'a plain member can sign in');
     assert((await call('PUT', '/api/automation/settings', M, { autoInvite: true })).status === 403, 'only an admin can change the rules — including auto-send');
     assert((200 === (await call('GET', '/api/automation', M)).status), 'a plain member can read the queue');
+    const memberRun = await call('POST', '/api/automation/run', M, { jobId: job.id });
+    assert(memberRun.status === 403, 'a plain member cannot fire the rule engine over the workspace', String(memberRun.status));
+    const memberPreview = await call('POST', '/api/automation/preview', M, { jobId: job.id });
+    assert(memberPreview.status === 200, 'but can see the dry run of what would be proposed', String(memberPreview.status));
+    const memberApprove = await call('POST', `/api/automation/${booking.id}/approve`, M, {});
+    assert(memberApprove.status !== 403 && memberApprove.status !== 401, 'and may approve a queued proposal, as the page promises', String(memberApprove.status));
 
     // -------------------------------------------------------- tenant wall ---
     assert((await call('POST', `/api/automation/${booking.id}/approve`, B, {})).status === 404, 'another workspace cannot approve it');

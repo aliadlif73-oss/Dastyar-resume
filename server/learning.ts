@@ -352,9 +352,9 @@ export function removeAssignment(orgId: string, id: string, actor: { id: string;
  */
 export function mineOf(orgId: string, user: { id: string; role: string }): TrainingAssignment[] {
   const titles = new Map(db.listTrainingCourses(orgId).map((c) => [c.id, c.title]));
-  const rows = [
-    ...db.listTrainingAssignments(orgId, { personId: user.id }),
-  ].filter((a) => titles.has(a.courseId));
+  // «my courses» is this member's own record — not a row that happens to carry
+  // the same string as a hire's id (the two live in different tables).
+  const rows = db.listTrainingAssignments(orgId, { personId: user.id, personKind: 'member' }).filter((a) => titles.has(a.courseId));
   return rows.map((a) => assignmentView(a, titles.get(a.courseId) || ''));
 }
 
@@ -370,8 +370,8 @@ export function formatLabel(format: TrainingFormat): string {
 export function completedOf(orgId: string, personKind: 'hire' | 'member', personId: string) {
   const titles = new Map(db.listTrainingCourses(orgId).map((c) => [c.id, c.title]));
   return db
-    .listTrainingAssignments(orgId, { personId })
-    .filter((a) => a.personKind === personKind && titles.has(a.courseId))
+    .listTrainingAssignments(orgId, { personId, personKind })
+    .filter((a) => titles.has(a.courseId))
     .map((a) => ({
       title: titles.get(a.courseId) || '',
       completedAtJalali: jalali(a.completedAtISO),

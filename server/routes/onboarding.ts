@@ -5,10 +5,17 @@
  * import. No new public surface: everything here needs a session, and a plan
  * belonging to a confidential opening obeys the same per-job lock as the rest
  * of the candidate record.
+ *
+ * Who may *write*: HR only. A plan carries a new hire's name, start date, e-mail
+ * and every administrative step before their first day, and ticking a box is a
+ * claim that a contract was signed or a laptop handed over. Reading the list is
+ * open to the team (a plan for an opening they cannot see is filtered out), but
+ * writing, cancelling, deleting and the name/e-mail export are admin — a read-only
+ * member could otherwise rewrite or erase somebody's first week.
  */
 import express from 'express';
 import * as db from '../db';
-import { actorOf, ctxOf } from '../auth';
+import { actorOf, ctxOf, requireRole } from '../auth';
 import { BLIND_MESSAGE, blindOn, blockedByBlind } from '../blind';
 import { blockedByResume, visibleJobIds } from '../job-access';
 import { h, str } from './util';
@@ -108,6 +115,7 @@ export function onboardingRoutes() {
   /** CSV for the payroll/HR system — the honest version of «HRIS export». */
   r.get(
     '/onboarding/export',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       const rows = db.listOnboarding(org.id).filter((row) => row.status !== 'cancelled');
@@ -152,6 +160,7 @@ export function onboardingRoutes() {
 
   r.post(
     '/onboarding',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       const rec = db.getResume(org.id, str(req.body?.resumeId, 80));
@@ -173,6 +182,7 @@ export function onboardingRoutes() {
 
   r.patch(
     '/onboarding/:id',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       try {
@@ -191,6 +201,7 @@ export function onboardingRoutes() {
 
   r.post(
     '/onboarding/:id/tasks',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       try {
@@ -204,6 +215,7 @@ export function onboardingRoutes() {
 
   r.post(
     '/onboarding/:id/tasks/:taskId/toggle',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       try {
@@ -217,6 +229,7 @@ export function onboardingRoutes() {
 
   r.delete(
     '/onboarding/:id/tasks/:taskId',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       try {
@@ -231,6 +244,7 @@ export function onboardingRoutes() {
   /** The welcome mail is a click, from the workspace's own mailbox. */
   r.post(
     '/onboarding/:id/welcome',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       if (blockedByBlind(org, res)) return;
@@ -245,6 +259,7 @@ export function onboardingRoutes() {
 
   r.post(
     '/onboarding/:id/cancel',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       try {
@@ -258,6 +273,7 @@ export function onboardingRoutes() {
 
   r.delete(
     '/onboarding/:id',
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       const ok = removePlan(org.id, str(req.params.id, 80), actorOf(req));

@@ -78,6 +78,29 @@ export function automationRoutes() {
     })
   );
 
+  /**
+   * Drafting, queueing and approving a proposal are recruiter work: the team is
+   * told they may approve or skip, and the settings panel is what HR keeps. What
+   * a member may *not* do is start the run — that is the admin's rule engine
+   * firing over the whole workspace, and the run is what can send e-mail
+   * automatically when an admin turned that rule on.
+   */
+  r.post(
+    '/automation/run',
+    requireRole('admin'),
+    h(async (req, res) => {
+      const { org, user } = ctxOf(req);
+      const jobId = str(req.body?.jobId, 80) || undefined;
+      if (jobId && !db.getJob(org.id, jobId)) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      try {
+        const result = await runAutomation(org, { id: user.id, name: user.name }, jobId);
+        res.json({ result, ...overview(org.id, { jobId }) });
+      } catch (err) {
+        fail(res, err);
+      }
+    })
+  );
+
   r.post(
     '/automation/preview',
     h(async (req, res) => {
@@ -106,21 +129,6 @@ export function automationRoutes() {
         if (items.length >= 60) break;
       }
       res.json({ enabled: settings.enabled, items });
-    })
-  );
-
-  r.post(
-    '/automation/run',
-    h(async (req, res) => {
-      const { org, user } = ctxOf(req);
-      const jobId = str(req.body?.jobId, 80) || undefined;
-      if (jobId && !db.getJob(org.id, jobId)) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
-      try {
-        const result = await runAutomation(org, { id: user.id, name: user.name }, jobId);
-        res.json({ result, ...overview(org.id, { jobId }) });
-      } catch (err) {
-        fail(res, err);
-      }
     })
   );
 

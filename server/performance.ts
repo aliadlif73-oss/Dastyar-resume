@@ -543,6 +543,15 @@ export function submitSheet(orgId: string, id: string, actor: { id: string; name
 export function acknowledgeSheet(orgId: string, id: string, actor: { id: string; name: string }, note: string): db.ReviewAnswerRow {
   const row = db.getReviewAnswer(orgId, id);
   if (!row) throw new PerformanceError('فرم پیدا نشد.', 404, 'SHEET_NOT_FOUND');
+  // A closed period is frozen end to end — the same rule saveSheet and submitSheet
+  // already enforce. Signing is the step that *ends* a review, so a signature that
+  // arrives after HR closed the period would be dated inside a period that is
+  // already reported on. The employee keeps the sheet, the text and their right
+  // to read it; they just cannot add a signature to a closed record.
+  const cycle = db.getReviewCycle(orgId, row.cycleId);
+  if (cycle?.status === 'closed') {
+    throw new PerformanceError('این دوره بسته شده است؛ امضا پس از بستن دوره ثبت نمی‌شود. برای پیگیری، با مدیر منابع انسانی صحبت کنید.', 409, 'CYCLE_CLOSED');
+  }
   if (row.subjectId !== actor.id) throw new PerformanceError('فقط خودِ فرد می‌تواند این ارزیابی را امضا یا رد کند.', 403, 'NOT_SUBJECT');
   if (row.status !== 'submitted') throw new PerformanceError('این ارزیابی در وضعیت «فرستاده‌شده» نیست.', 409, 'NOT_SUBMITTED');
   const stamp = new Date().toISOString();

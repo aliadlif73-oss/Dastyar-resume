@@ -573,6 +573,13 @@ function SheetModal({ id, onClose, onChanged }: { id: string | null; onClose: ()
             </div>
           )}
 
+          {!sheet.canAcknowledge && sheet.status === 'submitted' && (
+            <Callout tone="warning" icon={AlertTriangle}>
+              این دوره بسته شده است؛ امضا پس از بستن دوره ثبت نمی‌شود. متن ارزیابی برای شما خواندنی می‌ماند — برای پیگیری با
+              مدیر منابع انسانی صحبت کنید.
+            </Callout>
+          )}
+
           {sheet.canAcknowledge && (
             <div className="border-t border-line-2 pt-3 flex flex-col gap-2">
               <Callout tone="info" icon={AlertTriangle}>

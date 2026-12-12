@@ -3196,11 +3196,17 @@ export function deleteTrainingCourse(orgId: string, id: string): boolean {
   return true;
 }
 
-export function listTrainingAssignments(orgId: string, filter: { courseId?: string; personId?: string } = {}): TrainingAssignmentRow[] {
+export function listTrainingAssignments(
+  orgId: string,
+  filter: { courseId?: string; personId?: string; personKind?: 'hire' | 'member' } = {}
+): TrainingAssignmentRow[] {
   return Array.from(trainingAssignments.values())
     .filter((a) => a.orgId === orgId)
     .filter((a) => (filter.courseId ? a.courseId === filter.courseId : true))
     .filter((a) => (filter.personId ? a.personId === filter.personId : true))
+    // A hire and a member are different tables: the ids are prefixed today, but a
+    // query that means «this employee» must say which employee.
+    .filter((a) => (filter.personKind ? a.personKind === filter.personKind : true))
     .sort((a, b) => b.assignedAtISO.localeCompare(a.assignedAtISO));
 }
 export function getTrainingAssignment(orgId: string, id: string): TrainingAssignmentRow | null {
