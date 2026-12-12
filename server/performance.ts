@@ -15,7 +15,7 @@
  *   5. **A closed cycle is frozen.** Reopening is an admin act, recorded.
  */
 import * as db from './db';
-import { formatJalaliDate } from '../src/utils/jalali';
+import { formatJalaliDate, jalaliToGregorian } from '../src/utils/jalali';
 import { tehranIsoFromJalali, tehranJalaliOf } from './tehran-time';
 import { completedOf } from './learning';
 import { CYCLE_STATUS_LABEL, REVIEW_STATUS_LABEL } from '../src/types/performance';
@@ -198,10 +198,23 @@ export function rolePromiseOf(orgId: string, kind: 'hire' | 'member', id: string
  */
 export function daysBetween(fromISO: string | null | undefined, toISO: string = new Date().toISOString()): number | null {
   if (!fromISO) return null;
-  const from = new Date(fromISO).getTime();
-  const to = new Date(toISO).getTime();
-  if (Number.isNaN(from) || Number.isNaN(to)) return null;
-  return Math.max(0, Math.floor((to - from) / DAY));
+  const from = new Date(fromISO);
+  const to = new Date(toISO);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
+  // Calendar days in Tehran, not 24-hour blocks: a first day that starts at 09:00
+  // is «day 1» the moment the Tehran date turns, exactly like the onboarding page
+  // counts (`server/onboarding.ts`). Measuring milliseconds would make the same
+  // person one day younger on the review than on their own handover checklist.
+  return Math.max(0, tehranDayNumber(to) - tehranDayNumber(from));
+}
+
+/** A monotonic day number for a Tehran calendar day, for subtracting two dates. */
+function tehranDayNumber(d: Date): number {
+  const j = tehranJalaliOf(d);
+  // Through Gregorian: Jalali months are 29–31 days, so a Jalali triple is not a
+  // calendar a subtraction can walk. The Gregorian date of that same Tehran day is.
+  const g = jalaliToGregorian(j.year, j.month, j.day);
+  return Math.round(Date.UTC(g.year, g.month - 1, g.day) / DAY);
 }
 
 export function sheetView(row: db.ReviewAnswerRow, reader: { id: string; role: string }): ReviewSheet {
@@ -212,9 +225,8 @@ export function sheetView(row: db.ReviewAnswerRow, reader: { id: string; role: s
   const isSubject = row.subjectId === reader.id;
   const isReviewer = row.reviewerId === reader.id;
   const cycleOpen = cycle?.status !== 'closed';
-  const tenureMonths = onboard?.startISO
-    ? Math.max(0, Math.floor((Date.now() - new Date(onboard.startISO).getTime()) / (30 * DAY)))
-    : null;
+  const tenureDays = onboard?.startISO ? daysBetween(onboard.startISO) : null;
+  const tenureMonths = tenureDays === null ? null : Math.floor(tenureDays / 30);
   return {
     id: row.id,
     cycleId: row.cycleId,

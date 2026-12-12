@@ -925,6 +925,9 @@ const u: JobUnderstanding = {
   assert(daysBetween('2026-01-01T00:00:00.000Z', '2026-01-31T00:00:00.000Z') === 30, 'performance: the day count is real days');
   assert(daysBetween('2026-01-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z') === 0, 'performance: a future start date is not a negative history');
   assert(daysBetween(null, '2026-01-01T00:00:00.000Z') === null, 'performance: no start date, no count');
+  // Calendar days in Tehran: 21:00Z is already the next day in Tehran (00:30).
+  assert(daysBetween('2026-01-01T20:00:00.000Z', '2026-01-01T21:00:00.000Z') === 1, 'performance: the day count follows the Tehran date, not 24-hour blocks');
+  assert(daysBetween('2026-01-01T05:00:00.000Z', '2026-01-01T20:00:00.000Z') === 0, 'performance: one Tehran day is zero days, even across a UTC midnight');
 }
 
 // ---- «·» never touches a number on screen ----
