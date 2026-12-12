@@ -1072,6 +1072,7 @@ export const api = {
     submitSheet: (id: string) => post<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}/submit`, {}),
     acknowledgeSheet: (id: string, note: string) =>
       post<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}/acknowledge`, { note }),
+    /** «حذف یک برگه» — only while it is a draft (the server refuses afterwards). */
     removeSheet: (id: string) => del<{ ok: true }>(`/api/performance/sheets/${encodeURIComponent(id)}`),
   },
   hris: {

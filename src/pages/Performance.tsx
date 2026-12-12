@@ -57,6 +57,7 @@ export default function Performance() {
   const [templateOpen, setTemplateOpen] = useState(false);
   const [cycleOpen, setCycleOpen] = useState(false);
   const [peopleFor, setPeopleFor] = useState<ReviewCycle | null>(null);
+  const [detailFor, setDetailFor] = useState<string | null>(null);
 
   const data = overview.data;
 
@@ -181,6 +182,9 @@ export default function Performance() {
                 </div>
                 {canAdmin && (
                   <div className="flex flex-wrap gap-1.5 mt-3">
+                    <Button size="sm" variant="secondary" onClick={() => setDetailFor(cycle.id)}>
+                      افراد و پیشرفت
+                    </Button>
                     <Button size="sm" icon={Users} onClick={() => setPeopleFor(cycle)}>
                       افزودن افراد
                     </Button>
@@ -275,6 +279,7 @@ export default function Performance() {
           overview.reload();
         }}
       />
+      {detailFor && <CycleDetail cycleId={detailFor} onClose={() => setDetailFor(null)} onChanged={overview.reload} />}
       <PeopleModal
         cycle={peopleFor}
         people={data?.people || []}
@@ -285,6 +290,101 @@ export default function Performance() {
         }}
       />
     </div>
+  );
+}
+
+/** Everyone in a cycle, with their status and the one action an admin has. */
+function CycleDetail({ cycleId, onClose, onChanged }: { cycleId: string; onClose: () => void; onChanged: () => void }) {
+  const q = useAsync(() => api.performance.cycle(cycleId), [cycleId]);
+  const cycle = q.data?.cycle || null;
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const act = async (id: string, fn: () => Promise<unknown>, message: string) => {
+    setBusy(id);
+    try {
+      await fn();
+      toast(message);
+      q.reload();
+      onChanged();
+    } catch (e: any) {
+      toast(e instanceof ApiError ? e.message : 'انجام این کار ممکن نشد.', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Modal open onClose={onClose} title={cycle ? `افراد دورهٔ «${cycle.name}»` : 'افراد دوره'} size="lg" footer={null}>
+      {!q.data && !q.error && <Skeleton className="h-40" />}
+      {q.error && <ErrorState message={q.error} onRetry={q.reload} />}
+      {q.data && (
+        <div className="flex flex-col gap-3">
+          {cycle && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+              <Chip tone={cycle.status === 'open' ? 'brand' : cycle.status === 'closed' ? 'neutral' : 'outline'}>{CYCLE_STATUS_LABEL[cycle.status]}</Chip>
+              <span>{cycle.templateName}</span>
+              {cycle.dueJalali && <span>· مهلت {cycle.dueJalali}</span>}
+            </div>
+          )}
+          {cycle?.status === 'draft' && (
+            <Callout tone="info">
+              این دوره هنوز «در جریان» نیست: برگه‌ها ساخته شده‌اند، ولی کسی نمی‌تواند بفرستد. اول همهٔ افراد را اضافه کنید، بعد دوره را باز کنید.
+              <div className="mt-2">
+                <Button size="sm" onClick={() => void act('open', () => api.performance.updateCycle(cycleId, { status: 'open' }), 'دوره در جریان شد.')} loading={busy === 'open'}>
+                  شروع دوره
+                </Button>
+              </div>
+            </Callout>
+          )}
+          {q.data.sheets.length === 0 ? (
+            <p className="text-[12.5px] text-ink-3">هنوز کسی به این دوره اضافه نشده است.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-[12px]">
+                <thead>
+                  <tr className="text-ink-3 text-right">
+                    <th className="py-1.5 font-semibold">فرد</th>
+                    <th className="py-1.5 font-semibold">ارزیاب</th>
+                    <th className="py-1.5 font-semibold">وضعیت</th>
+                    <th className="py-1.5 font-semibold">نمره</th>
+                    <th className="py-1.5 font-semibold" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {q.data.sheets.map((s) => (
+                    <tr key={s.id} className="border-t border-line-2">
+                      <td className="py-1.5 text-ink font-medium">{s.subjectName}</td>
+                      <td className="py-1.5 text-ink-2">{s.reviewerName}</td>
+                      <td className="py-1.5">
+                        <Chip tone={STATUS_TONE[s.status]}>{REVIEW_STATUS_LABEL[s.status]}</Chip>
+                      </td>
+                      <td className="py-1.5 text-ink hv-num">{s.score === null ? '—' : toPersianDigits(s.score)}</td>
+                      <td className="py-1.5 text-left">
+                        {s.status === 'draft' && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="text-low-ink"
+                            icon={Trash2}
+                            loading={busy === s.id}
+                            onClick={() => void act(s.id, () => api.performance.removeSheet(s.id), 'برگهٔ پیش‌نویس حذف شد.')}
+                          >
+                            حذف
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="text-[11px] text-ink-4 leading-relaxed">
+            حذف فقط برای برگهٔ پیش‌نویس ممکن است؛ ارزیابی فرستاده‌شده سابقهٔ گفت‌وگوست و پاک نمی‌شود.
+          </p>
+        </div>
+      )}
+    </Modal>
   );
 }
 
