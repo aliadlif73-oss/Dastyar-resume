@@ -326,6 +326,7 @@ PUT  /api/org/profile                       → { profile, readiness }     (مد
 
 PATCH /api/jobs/:id  { "roleDoc": { … } }   → { job }
 POST /api/jobs/:id/role-doc/restore  { "n": 2 } → { job }   (مدیر/مالک)
+POST /api/jobs/:id/role-doc/ack                   → { job }   (هر عضو که آگهی را می‌بیند)
 
 GET  /api/jobs/:id/questions                → { bank }
 POST /api/jobs/:id/questions                → { question, bank }
@@ -364,6 +365,13 @@ PATCH /api/jobs/job_9f2c
 نویسنده و چهار فیلد انسانی). نسخه تازه فقط وقتی ساخته می‌شود که متن واقعاً تغییر کرده
 باشد؛ ذخیرهٔ بی‌تغییر نسخه نمی‌سازد و ۳۰ نسخهٔ آخر نگه داشته می‌شود. روی پروندهٔ کارجو،
 `roleDocVersionAtApply` شمارهٔ نسخه‌ای است که او هنگام درخواست می‌توانست بخواند.
+
+**امضا:** `POST /api/jobs/:id/role-doc/ack` بی‌بدنه است و نسخهٔ **کنونی** را امضا می‌کند؛
+پاسخ `roleDoc.versions[-1].acks = [{ kind: 'member', id, name, atISO, n }]` است. یک نفر در هر
+نسخه یک امضا دارد (کلیک دوباره زمان اول را نگه می‌دارد)، هر متن تازه با `acks` خالی شروع
+می‌شود، و پورتال عمومی هیچ امضایی نمی‌گیرد. سند خالی `409 ROLE_DOC_EMPTY`.
+**ویرایش:** `PATCH /api/jobs/:id` با `roleDoc` فقط برای مدیر/مالک است؛ برای بقیه
+`403 NOT_ALLOWED`.
 
 **بازگرداندن:** `POST /api/jobs/:id/role-doc/restore` با `{ "n": 2 }` متن نسخهٔ ۲ را
 **به‌عنوان نسخهٔ تازه** ثبت می‌کند؛ نسخه‌های بعدی پاک نمی‌شوند، پس تاریخچه همان چیزی است که

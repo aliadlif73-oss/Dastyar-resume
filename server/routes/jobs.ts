@@ -16,7 +16,7 @@ import { accessPayload, blockedByJob, canSeeJob, visibleJobIds, visibleJobs } fr
 import type { JobAccessMode } from '../../src/types/screening';
 import { RequisitionError, attachJob, checkAttachable, detachJob, jobRequisitionPayload } from '../requisitions';
 import { QuestionError, bankOf, readQuestionInput, seedFromKit } from '../stage-questions';
-import { readRoleDoc, restoreRoleDoc } from '../role-doc';
+import { acknowledgeRoleDoc, readRoleDoc, restoreRoleDoc } from '../role-doc';
 import { toPersianDigits } from '../../src/utils/jalali';
 
 const EMPLOYMENT: EmploymentType[] = ['full-time', 'part-time', 'contract', 'remote', 'hybrid', 'internship'];
@@ -294,10 +294,17 @@ export function jobRoutes(): express.Router {
   });
 
   r.patch('/jobs/:id', (req, res) => {
-    const { org } = ctxOf(req);
+    const { org, user } = ctxOf(req);
     const job = db.getJob(org.id, req.params.id);
     if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
     if (blockedByJob(req, res, job)) return;
+    // «این متن به چه کسی نسبت داده می‌شود» — the role document is the promise the
+    // workspace makes to a candidate, so changing it is a manager's decision.
+    // Same rule as the restore route; without it a member could sign v2 and
+    // rewrite it into v3, which would make the signature meaningless.
+    if (req.body?.roleDoc !== undefined && !hasRole(user.role, 'admin')) {
+      return res.status(403).json({ error: 'ویرایش سند شغلی در دسترس مدیر و مالک فضای کاری است.', code: 'NOT_ALLOWED' });
+    }
     const prevStatus = job.status;
     if (typeof req.body?.roleTitle === 'string' && str(req.body.roleTitle, 120).length < 2) {
       return res.status(400).json({ error: 'عنوان فرصت شغلی را وارد کنید.', field: 'roleTitle' });
@@ -348,6 +355,24 @@ export function jobRoutes(): express.Router {
     if (!next) return res.status(404).json({ error: 'این نسخه از سند شغلی پیدا نشد (شاید از تاریخچه حذف شده باشد).', code: 'VERSION_NOT_FOUND' });
     const updated = db.updateJob(org.id, job.id, { roleDoc: next });
     db.logActivity(org.id, actorOf(req), 'settings.changed', `سند شغلی «${job.roleTitle}» را به متن نسخهٔ ${toPersianDigits(Math.round(n))} بازگرداند (نسخهٔ ${toPersianDigits(next.versions![next.versions!.length - 1].n)})`, { jobId: job.id });
+    res.json({ job: updated });
+  });
+
+  /**
+   * «خواندم و تأیید می‌کنم» — any member who can see the opening signs the text
+   * that is current right now. Nothing is gated on it: a missing signature is
+   * information, not a lock.
+   */
+  r.post('/jobs/:id/role-doc/ack', requireRole('member'), (req, res) => {
+    const { org, user } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    if (!canSeeJob(user, job)) return res.status(403).json({ error: 'به این آگهی دسترسی ندارید.', code: 'NOT_ALLOWED' });
+    if (!job.roleDoc?.versions?.length) {
+      return res.status(409).json({ error: 'سند شغلی هنوز نوشته نشده است؛ چیزی برای تأیید نیست.', code: 'ROLE_DOC_EMPTY' });
+    }
+    const next = acknowledgeRoleDoc(job.roleDoc, actorOf(req));
+    const updated = db.updateJob(org.id, job.id, { roleDoc: next || job.roleDoc });
     res.json({ job: updated });
   });
 

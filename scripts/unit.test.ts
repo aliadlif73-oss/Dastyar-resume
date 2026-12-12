@@ -26,7 +26,7 @@ import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
 import { publicProfileOf, readinessOf } from '../server/org-profile';
 import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
 import { parseClock, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../server/free-slots';
-import { readRoleDoc, restoreRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
+import { acknowledgeRoleDoc, ackedCurrentVersion, readRoleDoc, restoreRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
 import { mergeApplicantIdentity } from '../server/applicant';
 import { ROLE_DOC_VERSION_CAP, type RoleDoc } from '../src/types/screening';
 
@@ -851,6 +851,41 @@ const u: JobUnderstanding = {
   assert(restoreRoleDoc(v2, 1, actor, '2026-01-05T00:00:00.000Z')!.versions!.length === 3, 'role doc: restoring the same text twice does not add another version');
 }
 
+
+// ---- «خواندم و تأیید می‌کنم»: امضا به نسخه می‌چسبد، نه به سند ----
+{
+  const actor = { id: 'u1', name: 'مریم' };
+  const base = readRoleDoc({ responsibilities: 'مدیریت تیم', teamSize: 3 }, actor, null, '2026-03-01T00:00:00.000Z');
+  assert((base.versions![0].acks || []).length === 0, 'role doc: a new version starts unsigned');
+  assert(ackedCurrentVersion(base, 'u1') === false, 'role doc: nobody has signed it yet');
+
+  const signed = acknowledgeRoleDoc(base, actor, '2026-03-02T00:00:00.000Z')!;
+  assert(ackedCurrentVersion(signed, 'u1'), 'role doc: signing marks the current version as read');
+  assert(signed.versions![0].acks![0].n === 1 && signed.versions![0].acks![0].name === 'مریم', 'role doc: the signature records who signed and which version');
+
+  // Signing twice must not move the timestamp: it is when they actually read it.
+  const again = acknowledgeRoleDoc(signed, actor, '2026-03-05T00:00:00.000Z')!;
+  assert(again.versions![0].acks!.length === 1, 'role doc: one signature per person per version');
+  assert(again.versions![0].acks![0].atISO === '2026-03-02T00:00:00.000Z', 'role doc: re-signing keeps the first timestamp');
+
+  // A colleague has to sign the same version themselves.
+  const both = acknowledgeRoleDoc(again, { id: 'u2', name: 'حسین' }, '2026-03-03T00:00:00.000Z')!;
+  assert(both.versions![0].acks!.length === 2, 'role doc: each person has their own signature');
+
+  // A rewrite starts a fresh list; the old signatures stay under the old words.
+  const rewritten = readRoleDoc({ responsibilities: 'مدیریت تیم و بودجه', teamSize: 3 }, actor, both, '2026-04-01T00:00:00.000Z');
+  assert(rewritten.versions!.length === 2, 'role doc: a rewrite appends a version');
+  assert((rewritten.versions![1].acks || []).length === 0, 'role doc: the new text starts unsigned');
+  assert(ackedCurrentVersion(rewritten, 'u1') === false, 'role doc: yesterday’s signature does not cover today’s text');
+  assert(rewritten.versions![0].acks!.length === 2, 'role doc: the old signatures are not erased');
+
+  // Restoring the old text also produces a new, unsigned version.
+  const restored = restoreRoleDoc(rewritten, 1, actor, '2026-04-02T00:00:00.000Z')!;
+  assert((restored.versions![2].acks || []).length === 0, 'role doc: a restored version starts unsigned too');
+
+  assert(acknowledgeRoleDoc(null, actor) === null, 'role doc: signing with no document is a no-op');
+  assert(acknowledgeRoleDoc({ ...base, versions: [] }, actor) === null, 'role doc: signing a document with no versions is a no-op');
+}
 
 // ---- «هویت کارجو از فرم»: غربال خودکار نام و راه تماس را پاک نمی‌کند ----
 {

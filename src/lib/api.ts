@@ -472,6 +472,8 @@ export const api = {
      * new version; the history is never rewritten.
      */
     restoreRoleDoc: (id: string, n: number) => post<{ job: Job }>(`/api/jobs/${id}/role-doc/restore`, { n }),
+    /** «خواندم و تأیید می‌کنم» — signs the version that is current right now. */
+    ackRoleDoc: (id: string) => post<{ job: Job }>(`/api/jobs/${id}/role-doc/ack`, {}),
     remove: (id: string) => del<{ ok: boolean }>(`/api/jobs/${id}`),
     analysis: (id: string, state: 'start' | 'cancel', opts?: RequestOptions) =>
       post<{ job: Job }>(`/api/jobs/${id}/analysis`, { state }, opts),

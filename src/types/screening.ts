@@ -243,6 +243,26 @@ export interface RoleDocVersion {
   success90: string;
   reportsTo: string;
   teamSize: number | null;
+  /**
+   * «خواندم و تأیید می‌کنم» — who signed *this* text, and when.
+   *
+   * The signature belongs to a version, not to the document: if the role is
+   * rewritten tomorrow, yesterday's signatures stay attached to yesterday's
+   * words and the new text starts unsigned. Nothing here is required to publish
+   * a role or to run a hiring process.
+   */
+  acks?: RoleDocAck[];
+}
+
+/** One person's signature under one version of the role document. */
+export interface RoleDocAck {
+  /** Members of the team (`member`) — a candidate never signs an internal doc. */
+  kind: 'member';
+  id: string;
+  name: string;
+  atISO: string;
+  /** The version that was read; equal to the version this list belongs to. */
+  n: number;
 }
 
 export interface Job {

@@ -195,7 +195,46 @@ function EditJobModal({ job, open, onClose, onSaved }: { job: Job; open: boolean
  * reads before applying and what a new hire opens in week one. If the document
  * is empty the panel says so rather than filling it with the AI's guess.
  */
-function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
+/** The same text the candidate reads — one renderer, so preview and reality agree. */
+function RoleDocReadView({ form, bullets }: { form: RoleDoc; bullets: (t: string) => string[] }) {
+  return (
+    <>
+          {form.responsibilities.trim() && (
+            <div>
+              <p className="font-bold text-ink mb-1">مسئولیت‌ها</p>
+              <ul className="list-disc pr-5 flex flex-col gap-1">
+                {bullets(form.responsibilities).map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {form.requirements.trim() && (
+            <div>
+              <p className="font-bold text-ink mb-1">آنچه باید بداند</p>
+              <ul className="list-disc pr-5 flex flex-col gap-1">
+                {bullets(form.requirements).map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {form.success90.trim() && (
+            <div>
+              <p className="font-bold text-ink mb-1">۹۰ روز اول</p>
+              <p className="whitespace-pre-wrap">{form.success90}</p>
+            </div>
+          )}
+          <p className="text-[12px] text-ink-3">
+            {form.reportsTo ? `گزارش به: ${form.reportsTo}` : ''}
+            {form.teamSize ? `${form.reportsTo ? '، ' : ''}تیم ${toPersianDigits(form.teamSize)} نفره` : ''}
+          </p>
+
+    </>
+  );
+}
+
+function RoleDocPanel({ job, onSaved, canEdit }: { job: Job; onSaved: () => void; canEdit: boolean }) {
   const empty: RoleDoc = {
     responsibilities: '',
     requirements: '',
@@ -210,6 +249,7 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
   const [restoreN, setRestoreN] = useState<number | null>(null);
+  const [ackBusy, setAckBusy] = useState(false);
 
   useEffect(() => {
     setForm({ ...empty, ...(job.roleDoc || {}) });
@@ -244,6 +284,24 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
   };
 
   /**
+   * «خواندم و تأیید می‌کنم» signs the version that is current right now — not
+   * whatever is in the form. Reading it first is the point, so the button lives
+   * under the text, and it signs only after the unsaved edits are saved.
+   */
+  const sign = async () => {
+    setAckBusy(true);
+    try {
+      await api.jobs.ackRoleDoc(job.id);
+      toast('تأیید شما زیر همین نسخه ثبت شد.');
+      onSaved();
+    } catch (e: any) {
+      toast(e instanceof ApiError ? e.message : 'ثبت تأیید ممکن نشد.', 'error');
+    } finally {
+      setAckBusy(false);
+    }
+  };
+
+  /**
    * Restoring copies the old text into a *new* version — it never deletes the
    * versions in between. The dialog says so, because «بازگرداندن» could easily
    * be misread as «rewind».
@@ -273,6 +331,9 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
   const filled = [form.responsibilities, form.requirements, form.success90, form.reportsTo].filter((v) => v.trim()).length;
   const completeness = Math.round((filled / 4) * 100);
   const versions = form.versions || [];
+  const current = versions[versions.length - 1] || null;
+  const acks = current?.acks || [];
+  const me = useAuth().user;
 
   return (
     <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-5">
@@ -282,48 +343,30 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
           title="سند شغلی"
           subtitle="مسئولیت‌ها، الزامات و «۹۰ روز اول» — چیزی که هم کارجو پیش از درخواست می‌خواند و هم تازه‌وارد در هفتهٔ اول."
           action={
-            <Button variant="secondary" size="sm" onClick={() => setPreview((p) => !p)}>
-              {preview ? 'ویرایش' : 'پیش‌نمایش کارجو'}
-            </Button>
+            canEdit ? (
+              <Button variant="secondary" size="sm" onClick={() => setPreview((p) => !p)}>
+                {preview ? 'ویرایش' : 'پیش‌نمایش کارجو'}
+              </Button>
+            ) : undefined
           }
         />
-        {preview ? (
+        {!canEdit ? (
+          <div className="flex flex-col gap-4 text-[13px] leading-[1.9] text-ink-2">
+            {filled === 0 ? (
+              <p className="text-ink-4">سند شغلی این نقش هنوز نوشته نشده است؛ نوشتنش کار مدیر فضای کاری است.</p>
+            ) : (
+              <RoleDocReadView form={form} bullets={bullets} />
+            )}
+            <p className="text-[11.5px] text-ink-4">
+              ویرایش سند شغلی در دسترس مدیر و مالک فضای کاری است؛ شما می‌توانید بخوانید و تأیید کنید.
+            </p>
+          </div>
+        ) : preview ? (
           <div className="flex flex-col gap-4 text-[13px] leading-[1.9] text-ink-2">
             {filled === 0 ? (
               <p className="text-ink-4">هنوز چیزی نوشته نشده؛ کارجو در پورتال همین را می‌بیند: «سند شغلی برای این نقش منتشر نشده است».</p>
             ) : (
-              <>
-                {form.responsibilities.trim() && (
-                  <div>
-                    <p className="font-bold text-ink mb-1">مسئولیت‌ها</p>
-                    <ul className="list-disc pr-5 flex flex-col gap-1">
-                      {bullets(form.responsibilities).map((line, i) => (
-                        <li key={i}>{line}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {form.requirements.trim() && (
-                  <div>
-                    <p className="font-bold text-ink mb-1">آنچه باید بداند</p>
-                    <ul className="list-disc pr-5 flex flex-col gap-1">
-                      {bullets(form.requirements).map((line, i) => (
-                        <li key={i}>{line}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {form.success90.trim() && (
-                  <div>
-                    <p className="font-bold text-ink mb-1">۹۰ روز اول</p>
-                    <p className="whitespace-pre-wrap">{form.success90}</p>
-                  </div>
-                )}
-                <p className="text-[12px] text-ink-3">
-                  {form.reportsTo ? `گزارش به: ${form.reportsTo}` : ''}
-                  {form.teamSize ? `${form.reportsTo ? ' · ' : ''}تیم ${toPersianDigits(form.teamSize)} نفره` : ''}
-                </p>
-              </>
+              <RoleDocReadView form={form} bullets={bullets} />
             )}
           </div>
         ) : (
@@ -421,7 +464,7 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
                         {faDate(v.atISO)}
                         {v.byName ? `، ${v.byName}` : ''}
                       </span>
-                      {i < versions.length - 1 && (
+                      {canEdit && i < versions.length - 1 && (
                         <button
                           type="button"
                           className="underline decoration-dotted underline-offset-2 hover:text-ink-2 disabled:opacity-50"
@@ -439,6 +482,42 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
               <p className="text-[11px] text-ink-4 mt-2 leading-relaxed">
                 تغییر متن، نسخهٔ تازه می‌سازد؛ ذخیرهٔ بی‌تغییر نسخه نمی‌سازد. آخرین {toPersianDigits(ROLE_DOC_VERSION_CAP)} نسخه نگه داشته می‌شود.
               </p>
+            </>
+          )}
+        </Card>
+        <Card>
+          <p className="text-[12px] font-semibold text-ink-2 mb-2">خواندم و تأیید می‌کنم</p>
+          {!current ? (
+            <p className="text-[11.5px] text-ink-4 leading-relaxed">
+              با اولین ذخیره، نسخهٔ ۱ ساخته می‌شود و از آن به بعد هر کس می‌تواند زیر همان نسخه امضا کند.
+            </p>
+          ) : (
+            <>
+              <p className="text-[11.5px] text-ink-3 leading-relaxed">
+                امضاها به نسخهٔ {toPersianDigits(current.n)} چسبیده‌اند؛ اگر متن فردا عوض شود، نسخهٔ تازه بی‌امضا شروع می‌شود و امضاهای امروز زیر همین متن می‌مانند.
+              </p>
+              {acks.length === 0 ? (
+                <p className="text-[11.5px] text-ink-4 mt-2">هنوز کسی این نسخه را تأیید نکرده است.</p>
+              ) : (
+                <ul className="mt-2 flex flex-col gap-1 text-[11.5px]">
+                  {acks.map((a) => (
+                    <li key={a.id} className="flex items-start justify-between gap-2">
+                      <span className="text-ink-2">{a.name}</span>
+                      <span className="text-ink-4 text-left">{faDate(a.atISO)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {me && acks.some((a) => a.id === me.id) ? (
+                <p className="text-[11.5px] text-brand-stronger mt-2">شما این نسخه را تأیید کرده‌اید.</p>
+              ) : (
+                <div className="mt-2 flex flex-col gap-1">
+                  <Button variant="secondary" size="sm" onClick={() => void sign()} loading={ackBusy} disabled={dirty} className="self-start">
+                    خواندم و تأیید می‌کنم
+                  </Button>
+                  {dirty && <span className="text-[11px] text-review-ink">اول تغییرات ذخیره‌نشده را ذخیره کنید؛ امضا روی نسخهٔ ذخیره‌شده می‌نشیند.</span>}
+                </div>
+              )}
             </>
           )}
         </Card>
@@ -1016,7 +1095,7 @@ export default function JobDetail({ id }: { id: string }) {
         </Card>
       )}
 
-      {tab === 'roledoc' && <RoleDocPanel job={job} onSaved={() => jobQ.refresh()} />}
+      {tab === 'roledoc' && <RoleDocPanel job={job} onSaved={() => jobQ.refresh()} canEdit={canManageAccess} />}
 
       {tab === 'questions' && <StageQuestionsPanel jobId={job.id} />}
 

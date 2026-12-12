@@ -14,7 +14,7 @@
  * Versions are capped (30): an old one falls off the front rather than letting a
  * job grow without bound. The cap is stated in the UI, not discovered later.
  */
-import { ROLE_DOC_VERSION_CAP, type RoleDoc, type RoleDocVersion } from '../src/types/screening';
+import { ROLE_DOC_VERSION_CAP, type RoleDoc, type RoleDocAck, type RoleDocVersion } from '../src/types/screening';
 
 export { ROLE_DOC_VERSION_CAP };
 
@@ -67,11 +67,14 @@ export function readRoleDoc(
   const last = versions[versions.length - 1];
   const changed = !last || !same(next, last);
   if (changed) {
+    // A rewrite starts a fresh signature list: yesterday's signatures stay under
+    // yesterday's words (see `acknowledgeRoleDoc`).
     const version: RoleDocVersion = {
       n: (last?.n || 0) + 1,
       atISO,
       byName: actor.name,
       ...next,
+      acks: [],
     };
     versions.push(version);
     if (versions.length > ROLE_DOC_VERSION_CAP) versions.splice(0, versions.length - ROLE_DOC_VERSION_CAP);
@@ -131,4 +134,37 @@ export function restoreRoleDoc(
     doc,
     atISO
   );
+}
+
+/**
+ * «خواندم و تأیید می‌کنم» — sign the *current* version.
+ *
+ * One signature per person per version: signing twice moves nothing (the first
+ * timestamp is the one that matters — it is when they actually read it). Signing
+ * an older version is impossible by construction, because the signature is
+ * written into whichever version is newest right now; a rewrite therefore
+ * starts a fresh, empty signature list and the old signatures stay under the
+ * old words.
+ */
+export function acknowledgeRoleDoc(
+  doc: RoleDoc | null | undefined,
+  actor: { id: string; name: string },
+  atISO: string = new Date().toISOString()
+): RoleDoc | null {
+  if (!doc) return null;
+  const versions = [...(doc.versions || [])];
+  const last = versions[versions.length - 1];
+  if (!last) return null;
+  const acks = [...(last.acks || [])];
+  if (acks.some((a) => a.kind === 'member' && a.id === actor.id)) return doc;
+  const ack: RoleDocAck = { kind: 'member', id: actor.id, name: actor.name, atISO, n: last.n };
+  acks.push(ack);
+  versions[versions.length - 1] = { ...last, acks };
+  return { ...doc, versions };
+}
+
+/** Has this person signed the current version? */
+export function ackedCurrentVersion(doc: RoleDoc | null | undefined, userId: string): boolean {
+  const last = (doc?.versions || [])[(doc?.versions || []).length - 1];
+  return Boolean(last?.acks?.some((a) => a.kind === 'member' && a.id === userId));
 }
