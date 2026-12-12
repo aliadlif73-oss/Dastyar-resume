@@ -28,6 +28,7 @@ import { systemSettings } from '../platform';
 import { markOfferReached, markOutcome, memberByCode, recordReferral } from '../referrals';
 import { blockedByJob, blockedByResume, visibleJobs } from '../job-access';
 import { eeoConfigOf, readEeoInput } from '../eeo';
+import { mergeApplicantIdentity, type FormIdentity } from '../applicant';
 import { mailBrandOf } from '../mail-brand';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -392,7 +393,13 @@ function noteAttempt(ip: string) {
 }
 
 /** Background screening of a public application; the applicant already got an answer. */
-async function screenApplication(org: { id: string; name: string; departments: any[] }, job: Job, rec: ResumeRecord, fileBase64?: string) {
+async function screenApplication(
+  org: { id: string; name: string; departments: any[] },
+  job: Job,
+  rec: ResumeRecord,
+  fileBase64?: string,
+  identity?: FormIdentity
+) {
   try {
     let text = rec.extractedText || '';
     let attachments;
@@ -422,8 +429,9 @@ async function screenApplication(org: { id: string; name: string; departments: a
     if (db.getResume(org.id, rec.id) !== rec) return;
     rec.extractedText = text.slice(0, 20000);
     db.updateResumeEvaluation(rec, evaluation, 'rerun');
-    // The form is the candidate's own statement: it wins over anything extracted.
-    rec.candidateName = rec.candidateName || null;
+    // The form is the candidate's own statement: it wins over anything the
+    // extractor produced (and must survive a run that found no name at all).
+    mergeApplicantIdentity(rec, identity);
   } catch (err: any) {
     console.error('[careers] screening failed:', err?.message);
     rec.errorMessage = 'بررسی خودکار این درخواست ممکن نشد؛ تیم منابع انسانی آن را دستی بررسی می‌کند.';
@@ -588,7 +596,10 @@ export function careerPublicRoutes() {
       if (message) record.extractedText = `${record.extractedText}\n\n— یادداشت کارجو:\n${message}`.slice(0, 22000);
 
       // Screening runs after the answer: the candidate never waits on an AI call.
-      void screenApplication(org, job, record, fileBase64);
+      // Hand the typed identity to screening: the evaluation overwrites the whole
+    // identity block, so it has to be put back afterwards — see server/applicant.ts.
+    const formIdentity: FormIdentity = { name, email, phone, city };
+    void screenApplication(org, job, record, fileBase64, formIdentity);
 
       // Confirmation e-mail, only from a mailbox that is really connected.
       let emailed = false;

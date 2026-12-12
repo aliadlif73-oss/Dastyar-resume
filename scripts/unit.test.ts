@@ -27,6 +27,7 @@ import { publicProfileOf, readinessOf } from '../server/org-profile';
 import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
 import { parseClock, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../server/free-slots';
 import { readRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
+import { mergeApplicantIdentity } from '../server/applicant';
 import { ROLE_DOC_VERSION_CAP, type RoleDoc } from '../src/types/screening';
 
 let failures = 0;
@@ -838,6 +839,35 @@ const u: JobUnderstanding = {
   assert(doc.versions![doc.versions!.length - 1].responsibilities === 'متن 44', 'role doc: the newest version survives the cap');
   const blank: RoleDoc = { ...empty, updatedAtISO: null, updatedByName: null };
   assert(roleDocEmpty(blank) && !roleDocEmpty(v2), 'role doc: «empty» means nothing a candidate could read');
+}
+
+
+// ---- «هویت کارجو از فرم»: غربال خودکار نام و راه تماس را پاک نمی‌کند ----
+{
+  // The screening rewrites the whole identity block from the file. A file it
+  // could not read to a name used to leave the record blank.
+  const rec: { id: string; candidateName: string | null; contact: { phone: string | null; email: string | null; city: string | null } | null } = {
+    id: 'r1',
+    candidateName: null,
+    contact: { phone: null, email: null, city: null },
+  };
+  mergeApplicantIdentity(rec, { name: 'مینا رضایی', email: 'mina@example.com', phone: '۰۹۱۲۳۴۵۶۷۸۹', city: 'تهران' });
+  assert(rec.candidateName === 'مینا رضایی', 'applicant: the typed name survives screening');
+  assert(rec.contact?.email === 'mina@example.com' && rec.contact?.phone === '۰۹۱۲۳۴۵۶۷۸۹', 'applicant: the typed email and phone survive');
+
+  // A file that *did* yield a contact detail fills only the gap.
+  const half = { id: 'r2', candidateName: 'از فایل', contact: { phone: null, email: 'file@x.io', city: null } };
+  mergeApplicantIdentity(half, { name: 'از فرم', email: '', phone: '۰۹۱۲۰۰۰۰۰۰۰', city: '' });
+  assert(half.candidateName === 'از فرم', 'applicant: the form name wins over the file name');
+  assert(half.contact.email === 'file@x.io', 'applicant: an empty form field keeps what the file found');
+  assert(half.contact.phone === '۰۹۱۲۰۰۰۰۰۰۰', 'applicant: the form phone is used when the file had none');
+
+  // Nothing typed, nothing changed — no invented identity.
+  const blank = { id: 'r3', candidateName: null, contact: null };
+  mergeApplicantIdentity(blank, { name: '  ', email: '', phone: '', city: '' });
+  assert(blank.candidateName === null && blank.contact === null, 'applicant: a blank form leaves the record alone');
+  mergeApplicantIdentity(blank, undefined);
+  assert(blank.candidateName === null, 'applicant: no identity passed is a no-op');
 }
 
 // ---- «·» never touches a number on screen ----
