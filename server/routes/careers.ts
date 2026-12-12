@@ -21,6 +21,7 @@ import { friendlySmtpError } from '../mailer';
 import { formatJalaliDate, toPersianDigits } from '../../src/utils/jalali';
 import { tehranJalaliOf } from '../tehran-time';
 import type { CareerSettings, PortalLang, PublicCareersPage, PublicJobDetail, PublicJobSummary } from '../../src/types/careers';
+import { publicProfileOf } from '../org-profile';
 import type { FeedbackRecommendation, InterviewFeedback, ScorecardSummary } from '../../src/types/pipeline';
 import type { Job, ResumeRecord } from '../../src/types/screening';
 import { systemSettings } from '../platform';
@@ -75,6 +76,33 @@ function portalOf(org: { careerLanguages?: string[]; careerDefaultLang?: string 
   return { languages, defaultLang };
 }
 
+/** Bullets the employer typed, one per line, normalised for the public page. */
+function lines(text: string | undefined | null): string[] {
+  return String(text || '')
+    .split('\n')
+    .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+/**
+ * «سند شغلی» as the candidate sees it. Returns `null` rather than an empty shell
+ * when nothing was written, so the portal can print the honest line.
+ */
+function publicRoleDoc(job: Job): PublicJobDetail['roleDoc'] {
+  const doc = job.roleDoc;
+  if (!doc) return null;
+  const out = {
+    responsibilities: lines(doc.responsibilities),
+    requirements: lines(doc.requirements),
+    success90: String(doc.success90 || '').trim().slice(0, 1500),
+    reportsTo: String(doc.reportsTo || '').trim().slice(0, 120),
+    teamSize: doc.teamSize && doc.teamSize > 0 ? Math.round(doc.teamSize) : null,
+  };
+  const filled = out.responsibilities.length || out.requirements.length || out.success90 || out.reportsTo || out.teamSize;
+  return filled ? out : null;
+}
+
 function publicDetail(job: Job): PublicJobDetail {
   const u = job.understanding;
   const requirements = (u?.criteria || [])
@@ -85,6 +113,7 @@ function publicDetail(job: Job): PublicJobDetail {
     ...publicSummary(job),
     description: String(job.extraNotes || u?.plainExplanation || '').slice(0, 4000),
     descriptionEn: job.descriptionEn ? String(job.descriptionEn).slice(0, 4000) : null,
+    roleDoc: publicRoleDoc(job),
     requirements,
     questions: (u?.questions || []).slice(0, 8).map((q) => ({
       id: q.id,
@@ -427,6 +456,9 @@ export function careerPublicRoutes() {
         jobs: jobs.map(publicSummary),
         // The optional self-identification block only appears when HR turned it on.
         portal: { ...portalOf(org), eeoEnabled: eeoConfigOf(org).enabled },
+        // Only what the workspace actually wrote: a hollow profile is `null`, so
+        // the portal can hide the block instead of showing an empty shell.
+        profile: publicProfileOf(org.profile).filled ? publicProfileOf(org.profile) : null,
       };
       res.json(page);
     })

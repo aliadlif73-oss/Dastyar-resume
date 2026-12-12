@@ -37,8 +37,16 @@ import type {
   ResumeRecord,
   PagedResult,
   Recommendation,
+  StageQuestion,
 } from '../src/types/screening';
 import { DEFAULT_BRANDING } from '../src/types/branding';
+import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
+import type {
+  ReviewAnswer,
+  ReviewCycleRowSeed,
+  ReviewTemplateRowSeed,
+} from '../src/types/performance';
+import type { TrainingAssignmentStatus, TrainingCourseRowSeed } from '../src/types/learning';
 import type { ReferenceAnswers, RefereeRelation, RefereeStatus } from '../src/types/references';
 import type { CodeStatus, CodeSubmissionResult } from '../src/types/coding';
 import type { PsychAnswers, PsychNormConfig, PsychResult, PsychStatus } from '../src/types/psychometrics';
@@ -253,6 +261,18 @@ export interface StoreSnapshot {
   hrisConfigs?: Record<string, HrisConfigRow>;
   /** The last few payroll handoffs, for the page. */
   hrisPushes?: HrisPushRow[];
+  /** «آموزش و توسعه» — the courses this workspace offers its own people. */
+  trainingCourses?: TrainingCourseRow[];
+  /** One row per person × course: who was asked, who finished. */
+  trainingAssignments?: TrainingAssignmentRow[];
+  /** «مدیریت عملکرد» — the review templates HR writes. */
+  reviewTemplates?: ReviewTemplateRow[];
+  /** Review cycles: who reviews whom, and by when. */
+  reviewCycles?: ReviewCycleRow[];
+  /** Answers waiting for the employee's own signature, then the manager's. */
+  reviewAnswers?: ReviewAnswerRow[];
+  /** «سؤال‌های هر مصاحبه» — the workspace's own questions, per pipeline stage. */
+  stageQuestions?: StageQuestionRow[];
   /** «انتشار در جاب‌بورد» — where a human actually posted each opening. */
   publications?: PublicationRow[];
   referrals?: ReferralRow[];
@@ -390,6 +410,58 @@ export type SummaryRow = Omit<MeetingSummary, 'id'> & { id: string; orgId: strin
 
 /** «تحویل پس از استخدام» — one plan per hire, with its checklist. */
 export type OnboardingRow = Omit<OnboardingPlan, 'doneCount' | 'total' | 'daysUntil'> & { orgId: string };
+
+/** «آموزش و توسعه» — a course, and who it was assigned to. */
+export type TrainingCourseRow = TrainingCourseRowSeed & { id: string; orgId: string; createdAtISO: string; createdById: string; createdByName: string };
+export type TrainingAssignmentRow = {
+  id: string;
+  orgId: string;
+  courseId: string;
+  /** The person as the ATS knows them: a hired candidate's plan or a team member. */
+  personKind: 'hire' | 'member';
+  personId: string;
+  personName: string;
+  status: TrainingAssignmentStatus;
+  assignedAtISO: string;
+  assignedByName: string;
+  startedAtISO: string | null;
+  completedAtISO: string | null;
+  dueISO: string | null;
+  note: string;
+};
+
+/** «مدیریت عملکرد» — the template, the cycle, and one answer sheet per person. */
+/** One question a workspace wrote for one stage of its own pipeline. */
+export interface StageQuestionRow extends StageQuestion {
+  orgId: string;
+  jobId: string;
+}
+
+export type ReviewTemplateRow = ReviewTemplateRowSeed & { id: string; orgId: string; createdAtISO: string; createdByName: string };
+export type ReviewCycleRow = ReviewCycleRowSeed & { id: string; orgId: string; createdAtISO: string; createdByName: string };
+export type ReviewAnswerRow = {
+  id: string;
+  orgId: string;
+  cycleId: string;
+  /** Who is being reviewed — the employee. */
+  subjectKind: 'hire' | 'member';
+  subjectId: string;
+  subjectName: string;
+  /** Who writes the review. */
+  reviewerKind: 'hire' | 'member';
+  reviewerId: string;
+  reviewerName: string;
+  status: 'draft' | 'submitted' | 'acknowledged';
+  answers: ReviewAnswer[];
+  strengths: string;
+  improvements: string;
+  overall: number | null;
+  submittedAtISO: string | null;
+  acknowledgedAtISO: string | null;
+  /** The employee's own words when they acknowledge it, or their objection. */
+  ackNote: string;
+  updatedAtISO: string;
+};
 
 /**
  * «انتقال به حقوق و دستمزد» — where the payroll file goes and what its columns
@@ -753,6 +825,12 @@ const costRows = new Map<string, CostRow>();
 const costAssumptions = new Map<string, CostAssumption>();
 const referralPrograms = new Map<string, ReferralProgram>();
 const referrals = new Map<string, ReferralRow>();
+const trainingCourses = new Map<string, TrainingCourseRow>();
+const trainingAssignments = new Map<string, TrainingAssignmentRow>();
+const stageQuestions = new Map<string, StageQuestionRow>();
+const reviewTemplates = new Map<string, ReviewTemplateRow>();
+const reviewCycles = new Map<string, ReviewCycleRow>();
+const reviewAnswers = new Map<string, ReviewAnswerRow>();
 const hrisConfigs = new Map<string, HrisConfigRow>();
 const hrisPushes = new Map<string, HrisPushRow>();
 /** «انتشار در جاب‌بورد» — one row per human act of posting an opening. */
@@ -835,6 +913,12 @@ function loadSnapshotIntoMemory(snap: StoreSnapshot) {
   snap.referrals?.forEach((x) => referrals.set(x.id, x));
   for (const [k, v] of Object.entries(snap.hrisConfigs || {})) hrisConfigs.set(k, v);
   snap.hrisPushes?.forEach((x) => hrisPushes.set(x.id, x));
+  snap.trainingCourses?.forEach((x) => trainingCourses.set(x.id, x));
+  snap.trainingAssignments?.forEach((x) => trainingAssignments.set(x.id, x));
+  snap.stageQuestions?.forEach((x) => stageQuestions.set(x.id, x));
+  snap.reviewTemplates?.forEach((x) => reviewTemplates.set(x.id, x));
+  snap.reviewCycles?.forEach((x) => reviewCycles.set(x.id, x));
+  snap.reviewAnswers?.forEach((x) => reviewAnswers.set(x.id, x));
   snap.publications?.forEach((x) => publications.set(x.id, x));
   activity = Array.isArray(snap.activity) ? snap.activity : [];
   platformBlob = snap.platform ?? null;
@@ -891,6 +975,12 @@ function clearMemory() {
   referralPrograms.clear();
   hrisConfigs.clear();
   hrisPushes.clear();
+  trainingCourses.clear();
+  trainingAssignments.clear();
+  stageQuestions.clear();
+  reviewTemplates.clear();
+  reviewCycles.clear();
+  reviewAnswers.clear();
   publications.clear();
   referrals.clear();
   activity = [];
@@ -1041,6 +1131,12 @@ function snapshot(): StoreSnapshot {
     referrals: Array.from(referrals.values()),
     hrisConfigs: Object.fromEntries(hrisConfigs),
     hrisPushes: Array.from(hrisPushes.values()),
+    trainingCourses: Array.from(trainingCourses.values()),
+    trainingAssignments: Array.from(trainingAssignments.values()),
+    stageQuestions: Array.from(stageQuestions.values()),
+    reviewTemplates: Array.from(reviewTemplates.values()),
+    reviewCycles: Array.from(reviewCycles.values()),
+    reviewAnswers: Array.from(reviewAnswers.values()),
     publications: Array.from(publications.values()),
   };
 }
@@ -1230,6 +1326,43 @@ function emptyStats(): JobStats {
   };
 }
 
+/** A stored profile, made safe: every section present, every string trimmed. */
+export function normalizeOrgProfile(raw: unknown): OrgProfile {
+  const p = (raw && typeof raw === 'object' ? raw : {}) as Partial<OrgProfile>;
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const values = Array.isArray(p.values) ? p.values : [];
+  const process = Array.isArray(p.process) ? p.process : [];
+  const benefits = Array.isArray(p.benefits) ? p.benefits : [];
+  return {
+    mission: str(p.mission, 1200),
+    whyUs: str(p.whyUs, 800),
+    values: values
+      .filter((v) => v && typeof v === 'object')
+      .map((v) => ({
+        id: str((v as any).id, 60) || uid('val'),
+        title: str((v as any).title, 60),
+        statement: str((v as any).statement, 400),
+        inPractice: str((v as any).inPractice, 400),
+      }))
+      .filter((v) => v.title || v.statement)
+      .slice(0, 6),
+    benefits: benefits.map((b) => str(b, 120)).filter(Boolean).slice(0, 20),
+    process: process
+      .filter((v) => v && typeof v === 'object')
+      .map((v) => ({
+        id: str((v as any).id, 60) || uid('step'),
+        title: str((v as any).title, 80),
+        duration: str((v as any).duration, 40),
+        detail: str((v as any).detail, 400),
+      }))
+      .filter((s) => s.title)
+      .slice(0, 8),
+    responseDays: Number.isFinite(Number(p.responseDays)) ? Math.min(60, Math.max(0, Math.round(Number(p.responseDays)))) : 0,
+    updatedAtISO: typeof p.updatedAtISO === 'string' ? p.updatedAtISO : null,
+    updatedByName: typeof p.updatedByName === 'string' ? p.updatedByName.slice(0, 80) : null,
+  };
+}
+
 function normalizeOrg(o: OrgRecord): OrgRecord {
   return {
     ...o,
@@ -1241,6 +1374,9 @@ function normalizeOrg(o: OrgRecord): OrgRecord {
     suspendedReason: o.suspendedReason ?? null,
     careerSlug: (o.careerSlug || `org-${o.id.slice(-6)}`).toLowerCase(),
     careerAbout: o.careerAbout ?? '',
+    // A profile written by a newer version keeps its shape; an old workspace
+    // simply has every section empty (and the portal hides them).
+    profile: normalizeOrgProfile(o.profile),
     blindScreening: Boolean(o.blindScreening),
     offerApproval: o.offerApproval && typeof o.offerApproval === 'object'
       ? { enabled: Boolean(o.offerApproval.enabled), steps: Array.isArray(o.offerApproval.steps) ? o.offerApproval.steps : [] }
@@ -1502,7 +1638,19 @@ export function updateOrg(
   patch: Partial<
     Pick<
       OrgRecord,
-      'name' | 'messageSignature' | 'departments' | 'careerSlug' | 'careerAbout' | 'careerLanguages' | 'careerDefaultLang' | 'blindScreening' | 'offerApproval' | 'eeo' | 'scim' | 'branding'
+      | 'name'
+      | 'messageSignature'
+      | 'departments'
+      | 'careerSlug'
+      | 'careerAbout'
+      | 'careerLanguages'
+      | 'careerDefaultLang'
+      | 'blindScreening'
+      | 'offerApproval'
+      | 'eeo'
+      | 'scim'
+      | 'branding'
+      | 'profile'
     >
   >
 ): OrgRecord | null {
@@ -1520,6 +1668,7 @@ export function updateOrg(
   if (patch.eeo && typeof patch.eeo === 'object') org.eeo = patch.eeo;
   if (patch.scim !== undefined) org.scim = patch.scim;
   if (patch.branding !== undefined) org.branding = patch.branding;
+  if (patch.profile !== undefined) org.profile = normalizeOrgProfile(patch.profile);
   scheduleSave();
   return org;
 }
@@ -1570,6 +1719,14 @@ export function deleteOrg(id: string) {
   for (const [k, v] of webhooks) if (v.orgId === id) webhooks.delete(k);
   for (const [k, v] of webhookDeliveries) if (v.orgId === id) webhookDeliveries.delete(k);
   retentionPolicies.delete(id);
+  for (const [k, v] of trainingCourses) if (v.orgId === id) trainingCourses.delete(k);
+  for (const [k, v] of trainingAssignments) if (v.orgId === id) trainingAssignments.delete(k);
+  for (const [k, v] of stageQuestions) if (v.orgId === id) stageQuestions.delete(k);
+  for (const [k, v] of reviewTemplates) if (v.orgId === id) reviewTemplates.delete(k);
+  for (const [k, v] of reviewCycles) if (v.orgId === id) reviewCycles.delete(k);
+  for (const [k, v] of reviewAnswers) if (v.orgId === id) reviewAnswers.delete(k);
+  for (const [k, v] of hrisConfigs) if (k === id) hrisConfigs.delete(k);
+  for (const [k, v] of hrisPushes) if (v.orgId === id) hrisPushes.delete(k);
   for (const [k, v] of costRows) if (v.orgId === id) costRows.delete(k);
   costAssumptions.delete(id);
   orgSecrets.delete(id);
@@ -1869,6 +2026,7 @@ export function updateJob(
       | 'titleEn'
       | 'descriptionEn'
       | 'requisitionId'
+      | 'roleDoc'
     >
   >
 ): Job | null {
@@ -1893,6 +2051,10 @@ export function updateJob(
   if (patch.requisitionId !== undefined) j.requisitionId = patch.requisitionId ? String(patch.requisitionId).slice(0, 80) : null;
   if (patch.titleEn !== undefined) j.titleEn = patch.titleEn ? String(patch.titleEn).slice(0, 160) : null;
   if (patch.descriptionEn !== undefined) j.descriptionEn = patch.descriptionEn ? String(patch.descriptionEn).slice(0, 4000) : null;
+  // «سند شغلی»: written by a human, stored as written (the route already bounded
+  // and stamped it). Deleting every field is how a role document is cleared, and
+  // the portal then says it was not published instead of showing an empty shell.
+  if (patch.roleDoc !== undefined) j.roleDoc = patch.roleDoc;
   if (patch.stages !== undefined) {
     const next = sanitizeStages(patch.stages);
     if (next.length !== stagesOf(j).length) {
@@ -3007,6 +3169,161 @@ export function requisitionOfJob(orgId: string, jobId: string): RequisitionRow |
   const job = getJob(orgId, jobId);
   const id = job?.requisitionId;
   return id ? getRequisition(orgId, id) : null;
+}
+
+// ---------------------------------------------------- learning & performance ---
+
+export function listTrainingCourses(orgId: string): TrainingCourseRow[] {
+  return Array.from(trainingCourses.values())
+    .filter((c) => c.orgId === orgId)
+    .sort((a, b) => b.createdAtISO.localeCompare(a.createdAtISO));
+}
+export function getTrainingCourse(orgId: string, id: string): TrainingCourseRow | null {
+  const row = trainingCourses.get(id);
+  return row && row.orgId === orgId ? row : null;
+}
+export function saveTrainingCourse(row: TrainingCourseRow): TrainingCourseRow {
+  trainingCourses.set(row.id, row);
+  scheduleSave();
+  return row;
+}
+export function deleteTrainingCourse(orgId: string, id: string): boolean {
+  const row = trainingCourses.get(id);
+  if (!row || row.orgId !== orgId) return false;
+  trainingCourses.delete(id);
+  for (const [k, v] of trainingAssignments) if (v.orgId === orgId && v.courseId === id) trainingAssignments.delete(k);
+  scheduleSave();
+  return true;
+}
+
+export function listTrainingAssignments(orgId: string, filter: { courseId?: string; personId?: string } = {}): TrainingAssignmentRow[] {
+  return Array.from(trainingAssignments.values())
+    .filter((a) => a.orgId === orgId)
+    .filter((a) => (filter.courseId ? a.courseId === filter.courseId : true))
+    .filter((a) => (filter.personId ? a.personId === filter.personId : true))
+    .sort((a, b) => b.assignedAtISO.localeCompare(a.assignedAtISO));
+}
+export function getTrainingAssignment(orgId: string, id: string): TrainingAssignmentRow | null {
+  const row = trainingAssignments.get(id);
+  return row && row.orgId === orgId ? row : null;
+}
+export function saveTrainingAssignment(row: TrainingAssignmentRow): TrainingAssignmentRow {
+  trainingAssignments.set(row.id, row);
+  scheduleSave();
+  return row;
+}
+export function deleteTrainingAssignment(orgId: string, id: string): boolean {
+  const row = trainingAssignments.get(id);
+  if (!row || row.orgId !== orgId) return false;
+  trainingAssignments.delete(id);
+  scheduleSave();
+  return true;
+}
+
+// ── «سؤال‌های هر مصاحبه» ────────────────────────────────────────────
+export function listStageQuestions(orgId: string, jobId?: string): StageQuestionRow[] {
+  return Array.from(stageQuestions.values())
+    .filter((q) => q.orgId === orgId && (!jobId || q.jobId === jobId))
+    .sort((a, b) => a.createdAtISO.localeCompare(b.createdAtISO));
+}
+export function getStageQuestion(orgId: string, id: string): StageQuestionRow | null {
+  const row = stageQuestions.get(id);
+  return row && row.orgId === orgId ? row : null;
+}
+export function saveStageQuestion(row: StageQuestionRow): StageQuestionRow {
+  stageQuestions.set(row.id, row);
+  scheduleSave();
+  return row;
+}
+export function deleteStageQuestion(orgId: string, id: string): boolean {
+  const row = stageQuestions.get(id);
+  if (!row || row.orgId !== orgId) return false;
+  stageQuestions.delete(id);
+  scheduleSave();
+  return true;
+}
+
+export function listReviewTemplates(orgId: string): ReviewTemplateRow[] {
+  return Array.from(reviewTemplates.values())
+    .filter((t) => t.orgId === orgId)
+    .sort((a, b) => b.createdAtISO.localeCompare(a.createdAtISO));
+}
+export function getReviewTemplate(orgId: string, id: string): ReviewTemplateRow | null {
+  const row = reviewTemplates.get(id);
+  return row && row.orgId === orgId ? row : null;
+}
+export function saveReviewTemplate(row: ReviewTemplateRow): ReviewTemplateRow {
+  reviewTemplates.set(row.id, row);
+  scheduleSave();
+  return row;
+}
+export function deleteReviewTemplate(orgId: string, id: string): boolean {
+  const row = reviewTemplates.get(id);
+  if (!row || row.orgId !== orgId) return false;
+  reviewTemplates.delete(id);
+  scheduleSave();
+  return true;
+}
+
+export function listReviewCycles(orgId: string): ReviewCycleRow[] {
+  return Array.from(reviewCycles.values())
+    .filter((c) => c.orgId === orgId)
+    .sort((a, b) => b.createdAtISO.localeCompare(a.createdAtISO));
+}
+export function getReviewCycle(orgId: string, id: string): ReviewCycleRow | null {
+  const row = reviewCycles.get(id);
+  return row && row.orgId === orgId ? row : null;
+}
+export function saveReviewCycle(row: ReviewCycleRow): ReviewCycleRow {
+  reviewCycles.set(row.id, row);
+  scheduleSave();
+  return row;
+}
+export function deleteReviewCycle(orgId: string, id: string): boolean {
+  const row = reviewCycles.get(id);
+  if (!row || row.orgId !== orgId) return false;
+  reviewCycles.delete(id);
+  for (const [k, v] of reviewAnswers) if (v.orgId === orgId && v.cycleId === id) reviewAnswers.delete(k);
+  scheduleSave();
+  return true;
+}
+
+export function listReviewAnswers(orgId: string, filter: { cycleId?: string; subjectId?: string; reviewerId?: string } = {}): ReviewAnswerRow[] {
+  return Array.from(reviewAnswers.values())
+    .filter((a) => a.orgId === orgId)
+    .filter((a) => (filter.cycleId ? a.cycleId === filter.cycleId : true))
+    .filter((a) => (filter.subjectId ? a.subjectId === filter.subjectId : true))
+    .filter((a) => (filter.reviewerId ? a.reviewerId === filter.reviewerId : true))
+    .sort((a, b) => b.updatedAtISO.localeCompare(a.updatedAtISO));
+}
+export function getReviewAnswer(orgId: string, id: string): ReviewAnswerRow | null {
+  const row = reviewAnswers.get(id);
+  return row && row.orgId === orgId ? row : null;
+}
+export function saveReviewAnswer(row: ReviewAnswerRow): ReviewAnswerRow {
+  reviewAnswers.set(row.id, row);
+  scheduleSave();
+  return row;
+}
+/** Only for a sheet nobody has sent yet — see the guard in server/performance.ts. */
+export function deleteReviewAnswer(orgId: string, id: string): boolean {
+  const row = reviewAnswers.get(id);
+  if (!row || row.orgId !== orgId) return false;
+  reviewAnswers.delete(id);
+  scheduleSave();
+  return true;
+}
+/** Drops every sheet of a cycle (cycle delete / workspace delete). */
+export function deleteCycleAnswers(orgId: string, cycleId: string): number {
+  let n = 0;
+  for (const [k, v] of reviewAnswers) {
+    if (v.orgId === orgId && v.cycleId === cycleId) {
+      reviewAnswers.delete(k);
+      n++;
+    }
+  }
+  if (n) scheduleSave();
+  return n;
 }
 
 // ------------------------------------------------------------ status links ----
@@ -4834,6 +5151,24 @@ export function validateSnapshot(raw: any): StoreSnapshot {
       : undefined,
   hrisPushes: Array.isArray(raw.hrisPushes)
       ? raw.hrisPushes.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.atISO))
+      : undefined,
+    trainingCourses: Array.isArray(raw.trainingCourses)
+      ? raw.trainingCourses.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.title))
+      : undefined,
+    trainingAssignments: Array.isArray(raw.trainingAssignments)
+      ? raw.trainingAssignments.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.courseId) && isStr(x.personId))
+      : undefined,
+    stageQuestions: Array.isArray(raw.stageQuestions)
+      ? raw.stageQuestions.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.jobId) && isStr(x.stageId) && isStr(x.text))
+      : undefined,
+    reviewTemplates: Array.isArray(raw.reviewTemplates)
+      ? raw.reviewTemplates.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.name))
+      : undefined,
+    reviewCycles: Array.isArray(raw.reviewCycles)
+      ? raw.reviewCycles.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.name))
+      : undefined,
+    reviewAnswers: Array.isArray(raw.reviewAnswers)
+      ? raw.reviewAnswers.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.cycleId) && isStr(x.subjectId))
       : undefined,
     publications: Array.isArray(raw.publications)
       ? raw.publications.filter((x: any) => x && isStr(x.id) && isStr(x.orgId) && isStr(x.jobId) && isStr(x.board))

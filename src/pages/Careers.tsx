@@ -8,6 +8,7 @@ import { useTitle } from '../lib/useTitle';
 import { useAsync } from '../lib/useAsync';
 import { PORTAL_DIR, portalNumber, t } from '../lib/portal-i18n';
 import type { CareerApplicationInput, PortalLang, PublicJobDetail, PublicOrgBranding } from '../types/careers';
+import type { PublicOrgProfile } from '../types/org-profile';
 import type { EmploymentType } from '../types/screening';
 
 const TYPE_LABEL: Record<PortalLang, Record<EmploymentType, string>> = {
@@ -82,7 +83,7 @@ export default function Careers({ slug, jobId }: { slug: string; jobId?: string 
     );
   }
 
-  const { org, jobs } = pageQ.data;
+  const { org, jobs, profile } = pageQ.data;
   if (jobId)
     return (
       <JobPage
@@ -126,8 +127,10 @@ export default function Careers({ slug, jobId }: { slug: string; jobId?: string 
         </p>
       </header>
 
+      {profile && <CultureBlock profile={profile} lang={lang} />}
+
       {jobs.length === 0 ? (
-        <div className="hv-card p-8 text-center">
+        <div className="hv-card p-8 text-center mt-8">
           <Sparkles className="w-7 h-7 text-ink-4 mx-auto mb-3" strokeWidth={1.6} />
           <p className="text-[14px] font-semibold text-ink">{t(lang, 'noRolesTitle')}</p>
           <p className="text-[13px] text-ink-3 mt-1.5">{t(lang, 'noRolesNote')}</p>
@@ -164,6 +167,90 @@ export default function Careers({ slug, jobId }: { slug: string; jobId?: string 
         </ul>
       )}
     </Shell>
+  );
+}
+
+/**
+ * «فرهنگ سازمان» — the block a candidate reads before the list of roles.
+ *
+ * Rendered only from what the employer wrote in تنظیمات → پروفایل و فرهنگ. A
+ * section with no text is dropped rather than replaced by a stock photograph or
+ * a generic sentence: an empty culture page is a signal the employer has not
+ * written it yet, and pretending otherwise is the thing candidates distrust most.
+ */
+function CultureBlock({ profile, lang }: { profile: PublicOrgProfile; lang: PortalLang }) {
+  const wrapped = (title: string, body: React.ReactNode) => (
+    <section className="hv-card p-5">
+      <h2 className="text-[14px] font-bold text-ink mb-2.5">{title}</h2>
+      {body}
+    </section>
+  );
+
+  return (
+    <div className="mt-8 grid gap-3 sm:grid-cols-2">
+      {profile.whyUs && wrapped(t(lang, 'cultureTitle'), <p className="text-[13.5px] text-ink-2 leading-relaxed whitespace-pre-line">{profile.whyUs}</p>)}
+
+      {profile.mission && wrapped(t(lang, 'missionTitle'), <p className="text-[13.5px] text-ink-2 leading-relaxed whitespace-pre-line">{profile.mission}</p>)}
+
+      {profile.values.length > 0 &&
+        wrapped(
+          t(lang, 'valuesTitle'),
+          <ul className="flex flex-col gap-3">
+            {profile.values.map((v, i) => (
+              <li key={i}>
+                <p className="text-[13px] font-bold text-ink">{v.title}</p>
+                {v.statement && <p className="text-[12.5px] text-ink-2 mt-0.5 leading-relaxed">{v.statement}</p>}
+                {v.inPractice && (
+                  <p className="text-[12.5px] text-ink-3 mt-1 leading-relaxed">
+                    <span className="text-ink-4">{t(lang, 'valueInPractice')}: </span>
+                    {v.inPractice}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+      {profile.benefits.length > 0 &&
+        wrapped(
+          t(lang, 'benefitsTitle'),
+          <ul className="flex flex-wrap gap-1.5">
+            {profile.benefits.map((b, i) => (
+              <li key={i}>
+                <Chip tone="neutral">{b}</Chip>
+              </li>
+            ))}
+          </ul>
+        )}
+
+      {profile.process.length > 0 &&
+        wrapped(
+          t(lang, 'processStepsTitle'),
+          <ol className="flex flex-col gap-2.5">
+            {profile.process.map((step, i) => (
+              <li key={i} className="flex gap-2.5">
+                <span className="w-6 h-6 rounded-full bg-brand-tint text-brand-strong text-[11px] font-bold flex items-center justify-center shrink-0 hv-num">
+                  {portalNumber(lang, i + 1)}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-semibold text-ink">
+                    {step.title}
+                    {step.duration && <span className="text-ink-4 font-normal"> · {step.duration}</span>}
+                  </p>
+                  {step.detail && <p className="text-[12px] text-ink-3 mt-0.5 leading-relaxed">{step.detail}</p>}
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+
+      {profile.responseDays > 0 && (
+        <p className="sm:col-span-2 text-[12px] text-ink-3 flex items-center gap-1.5">
+          <ShieldCheck className="w-4 h-4 text-brand-strong" strokeWidth={1.9} />
+          {t(lang, 'responseDays', { n: portalNumber(lang, profile.responseDays) })}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -261,6 +348,48 @@ function JobPage({
                 ))}
               </ul>
             </section>
+          )}
+
+          {job.roleDoc ? (
+            <section className="mt-6 rounded-card border border-line-2 bg-canvas p-4">
+              <h2 className="text-[14px] font-bold text-ink mb-2">{t(lang, 'roleDocTitle')}</h2>
+              <div className="flex flex-col gap-3">
+                {job.roleDoc.responsibilities.length > 0 && (
+                  <div>
+                    <p className="text-[12px] font-semibold text-ink-3 mb-1">{t(lang, 'roleResponsibilities')}</p>
+                    <ul className="list-disc pr-5 flex flex-col gap-1 text-[13px] text-ink-2 leading-relaxed">
+                      {job.roleDoc.responsibilities.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {job.roleDoc.requirements.length > 0 && (
+                  <div>
+                    <p className="text-[12px] font-semibold text-ink-3 mb-1">{t(lang, 'roleRequirements')}</p>
+                    <ul className="list-disc pr-5 flex flex-col gap-1 text-[13px] text-ink-2 leading-relaxed">
+                      {job.roleDoc.requirements.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {job.roleDoc.success90 && (
+                  <div>
+                    <p className="text-[12px] font-semibold text-ink-3 mb-1">{t(lang, 'roleSuccess90')}</p>
+                    <p className="text-[13px] text-ink-2 leading-relaxed whitespace-pre-line">{job.roleDoc.success90}</p>
+                  </div>
+                )}
+                {(job.roleDoc.reportsTo || job.roleDoc.teamSize) && (
+                  <p className="text-[12px] text-ink-3">
+                    {job.roleDoc.reportsTo ? `${t(lang, 'roleReportsTo')}: ${job.roleDoc.reportsTo}` : ''}
+                    {job.roleDoc.teamSize ? `${job.roleDoc.reportsTo ? ' · ' : ''}${t(lang, 'roleTeamSize')}: ${portalNumber(lang, job.roleDoc.teamSize)}` : ''}
+                  </p>
+                )}
+              </div>
+            </section>
+          ) : (
+            <p className="mt-6 text-[12px] text-ink-4">{t(lang, 'noRoleDoc')}</p>
           )}
 
           <Callout tone="info" className="mt-6" icon={ShieldCheck} title={t(lang, 'processTitle')}>

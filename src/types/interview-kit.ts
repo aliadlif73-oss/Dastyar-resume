@@ -46,4 +46,18 @@ export interface InterviewKit {
   closing: string[];
   /** Which bank packs were matched, so the reader can see the reasoning. */
   matched: string[];
+  /**
+   * «سؤال‌های خودمان» — what the workspace wrote for this opening, by stage.
+   * Empty means the kit above is all there is; the interviewer is told that
+   * plainly instead of being left to wonder whether something failed to load.
+   */
+  ownQuestions?: Array<{
+    id: string;
+    stageId: string;
+    stageName: string;
+    text: string;
+    listen: string;
+    red: string;
+    minutes: number;
+  }>;
 }

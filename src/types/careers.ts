@@ -3,6 +3,7 @@
 // Only what a stranger outside the workspace is allowed to see.
 // ================================================================
 import type { EmploymentType } from './screening';
+import type { PublicOrgProfile } from './org-profile';
 
 /** The languages the public portal can be read in. Persian is always available. */
 export type PortalLang = 'fa' | 'en';
@@ -66,6 +67,20 @@ export interface PublicCareersPage {
   org: PublicOrg;
   jobs: PublicJobSummary[];
   portal: PublicPortalLanguages;
+  /**
+   * «پروفایل سازمان» — mission, culture, benefits and the hiring process. Empty
+   * sections are left out; the page hides the block when nothing was written.
+   */
+  profile: PublicOrgProfile | null;
+}
+
+/** The parts of the role document that may be shown to a candidate. */
+export interface RoleDocPublic {
+  responsibilities: string[];
+  requirements: string[];
+  success90: string;
+  reportsTo: string;
+  teamSize: number | null;
 }
 
 export interface PublicJobDetail extends PublicJobSummary {
@@ -73,6 +88,12 @@ export interface PublicJobDetail extends PublicJobSummary {
   /** The English body, if the recruiter wrote one. */
   descriptionEn: string | null;
   requirements: string[];
+  /**
+   * «سند شغلی» for this opening, when HR wrote one. `null` means it was not
+   * written — the portal then says so instead of showing the AI's reading as if
+   * the employer had said it.
+   */
+  roleDoc: RoleDocPublic | null;
   /** The workspace's own knockout/bonus questions, if it wants them answered. */
   questions: Array<{ id: string; label: string; kind: 'knockout' | 'bonus'; type: string; options?: string[] }>;
 }

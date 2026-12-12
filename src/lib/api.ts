@@ -15,7 +15,11 @@ import type {
   ResumePage,
   ResumeQuery,
   ResumeRecord,
+  RoleDoc,
   ScreeningAnswers,
+  StageQuestion,
+  StageQuestionBank,
+  StageQuestionInput,
 } from '../types/screening';
 import type { BrandingPayload, OrgBranding } from '../types/branding';
 import type { PublicReference, ReferenceAnswerInput, ReferenceCase, Referee } from '../types/references';
@@ -132,6 +136,16 @@ import type {
   SourcingProfile,
   SourcingSearch,
 } from '../types/integrations';
+import type { OrgProfile, ProfileReadiness } from '../types/org-profile';
+import type { TrainingAssignment, TrainingCourse, TrainingCourseInput, TrainingOverview } from '../types/learning';
+import type {
+  ReviewCriterion,
+  ReviewCycle,
+  ReviewCycleStatus,
+  ReviewOverview,
+  ReviewSheet,
+  ReviewTemplate,
+} from '../types/performance';
 import type {
   AdminMe,
   ConnectionsHealth,
@@ -366,6 +380,11 @@ export const api = {
   },
   org: {
     get: () => get<{ org: OrgPublic; members: TeamMember[] }>('/api/org'),
+    /** «پروفایل سازمان» — what the company says about itself, in its own words. */
+    profile: {
+      get: () => get<{ profile: OrgProfile; readiness: ProfileReadiness }>('/api/org/profile'),
+      save: (b: Partial<OrgProfile>) => put<{ profile: OrgProfile; readiness: ProfileReadiness }>('/api/org/profile', b),
+    },
     update: (b: {
       name?: string;
       messageSignature?: string;
@@ -428,10 +447,25 @@ export const api = {
     /** «دسترسی به این آگهی» — admins only. */
     setAccess: (id: string, b: { accessMode: JobAccessMode; allowedUserIds: string[] }) =>
       put<{ job: Job; access: JobAccessPayload }>(`/api/jobs/${id}/access`, b),
+    /**
+     * «سؤال‌های هر مصاحبه» — the workspace's own bank for this opening.
+     * `importKit` copies the generated kit into the bank for one stage; what is
+     * copied stays put even if the job's criteria change later.
+     */
+    questions: {
+      list: (id: string) => get<{ bank: StageQuestionBank }>(`/api/jobs/${id}/questions`),
+      add: (id: string, b: Partial<StageQuestionInput> & { stageId: string; text: string }) =>
+        post<{ question: StageQuestion; bank: StageQuestionBank }>(`/api/jobs/${id}/questions`, b),
+      update: (id: string, questionId: string, b: Partial<StageQuestionInput>) =>
+        patch<{ question: StageQuestion; bank: StageQuestionBank }>(`/api/jobs/${id}/questions/${questionId}`, b),
+      remove: (id: string, questionId: string) => del<{ ok: boolean; bank: StageQuestionBank }>(`/api/jobs/${id}/questions/${questionId}`),
+      importKit: (id: string, stageId: string) =>
+        post<{ added: number; bank: StageQuestionBank }>(`/api/jobs/${id}/questions/import-kit`, { stageId }),
+    },
     /** «کیت مصاحبه» — composed from the job's criteria, plus this candidate's résumé. */
     interviewKit: (id: string, resumeId?: string) =>
       get<{ kit: InterviewKit }>(`/api/jobs/${id}/interview-kit${resumeId ? `?resumeId=${encodeURIComponent(resumeId)}` : ''}`),
-    update: (id: string, b: Partial<JobInput> & { status?: Job['status']; applyBy?: string; titleEn?: string; descriptionEn?: string; accessMode?: JobAccessMode; allowedUserIds?: string[] }) =>
+    update: (id: string, b: Partial<JobInput> & { status?: Job['status']; applyBy?: string; titleEn?: string; descriptionEn?: string; accessMode?: JobAccessMode; allowedUserIds?: string[]; roleDoc?: Partial<Omit<RoleDoc, 'updatedAtISO' | 'updatedByName'>> }) =>
       patch<{ job: Job }>(`/api/jobs/${id}`, b),
     remove: (id: string) => del<{ ok: boolean }>(`/api/jobs/${id}`),
     analysis: (id: string, state: 'start' | 'cancel', opts?: RequestOptions) =>
@@ -971,6 +1005,47 @@ export const api = {
     leave: (token: string) => post<{ ok: boolean }>(`/api/rooms/public/${encodeURIComponent(token)}/leave`, {}, { anonymous: true }),
   },
   /** «انتقال به حقوق و دستمزد» — the payroll handoff. */
+  /** «آموزش و توسعه» — the catalogue, enrolment, and my own courses. */
+  training: {
+    overview: () => get<TrainingOverview>('/api/training'),
+    mine: () => get<{ items: TrainingAssignment[] }>('/api/training/mine'),
+    createCourse: (b: TrainingCourseInput) => post<{ course: TrainingCourse }>('/api/training/courses', b),
+    updateCourse: (id: string, b: TrainingCourseInput) => patch<{ course: TrainingCourse }>(`/api/training/courses/${encodeURIComponent(id)}`, b),
+    archive: (id: string, archived: boolean) => post<{ course: TrainingCourse }>(`/api/training/courses/${encodeURIComponent(id)}/archive`, { archived }),
+    removeCourse: (id: string) => del<{ ok: true }>(`/api/training/courses/${encodeURIComponent(id)}`),
+    assign: (b: { courseId: string; people: { kind: 'hire' | 'member'; id: string }[]; dueJalali?: string; note?: string }) =>
+      post<{ assigned: number; overview: TrainingOverview }>('/api/training/assign', b),
+    setStatus: (id: string, status: string) =>
+      post<{ assignment: { id: string; status: string }; overview: TrainingOverview }>(
+        `/api/training/assignments/${encodeURIComponent(id)}/status`,
+        { status }
+      ),
+    removeAssignment: (id: string) => del<{ ok: true }>(`/api/training/assignments/${encodeURIComponent(id)}`),
+  },
+  /** «مدیریت عملکرد» — templates, cycles, and the two-signed review sheets. */
+  performance: {
+    overview: () => get<ReviewOverview>('/api/performance'),
+    createTemplate: (b: { name: string; criteria: ReviewCriterion[]; note?: string }) =>
+      post<{ template: ReviewTemplate }>('/api/performance/templates', b),
+    updateTemplate: (id: string, b: { name?: string; criteria?: ReviewCriterion[]; note?: string }) =>
+      patch<{ template: ReviewTemplate }>(`/api/performance/templates/${encodeURIComponent(id)}`, b),
+    removeTemplate: (id: string) => del<{ ok: true }>(`/api/performance/templates/${encodeURIComponent(id)}`),
+    createCycle: (b: { name: string; templateId: string; periodLabel?: string; dueJalali?: string; status?: ReviewCycleStatus }) =>
+      post<{ cycle: ReviewCycle }>('/api/performance/cycles', b),
+    updateCycle: (id: string, b: { name?: string; periodLabel?: string; dueJalali?: string; status?: ReviewCycleStatus }) =>
+      patch<{ cycle: ReviewCycle }>(`/api/performance/cycles/${encodeURIComponent(id)}`, b),
+    removeCycle: (id: string) => del<{ ok: true }>(`/api/performance/cycles/${encodeURIComponent(id)}`),
+    cycle: (id: string) => get<{ cycle: ReviewCycle; sheets: ReviewSheet[] }>(`/api/performance/cycles/${encodeURIComponent(id)}`),
+    addPeople: (id: string, people: { kind: 'hire' | 'member'; id: string; reviewerKind?: 'hire' | 'member'; reviewerId?: string }[]) =>
+      post<{ added: number; cycle: ReviewCycle }>(`/api/performance/cycles/${encodeURIComponent(id)}/people`, { people }),
+    sheet: (id: string) => get<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}`),
+    saveSheet: (id: string, b: { answers?: { criterionId: string; value: number | string | null; note?: string }[]; strengths?: string; improvements?: string }) =>
+      patch<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}`, b),
+    submitSheet: (id: string) => post<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}/submit`, {}),
+    acknowledgeSheet: (id: string, note: string) =>
+      post<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}/acknowledge`, { note }),
+    removeSheet: (id: string) => del<{ ok: true }>(`/api/performance/sheets/${encodeURIComponent(id)}`),
+  },
   hris: {
     roster: () => get<HrisRoster>('/api/hris'),
     mapping: (mapping: Record<string, string>) => patch<{ mapping: Record<string, string>; roster: HrisRoster }>('/api/hris/mapping', { mapping }),

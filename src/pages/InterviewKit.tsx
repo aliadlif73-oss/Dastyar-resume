@@ -8,9 +8,10 @@
  * the «کپی متن» button produces plain text for an e-mail or a doc.
  */
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, BadgeCheck, Check, ClipboardCopy, Clock3, EyeOff, HelpCircle, Printer, TriangleAlert, Users } from 'lucide-react';
+import { ArrowRight, BadgeCheck, Check, ClipboardCopy, Clock3, EyeOff, HelpCircle, NotebookPen, Printer, TriangleAlert, Users } from 'lucide-react';
 import { PageHeader } from '../components/layout/AppShell';
 import { Button, ButtonLink, Callout, Card, CardHeader, Chip, ErrorState, Skeleton, toast } from '../components/ui';
+import { OwnQuestionsList } from '../components/jobs/StageQuestions';
 import { api } from '../lib/api';
 import { copyText } from '../lib/clipboard';
 import { navigate, useLocation } from '../lib/router';
@@ -264,6 +265,17 @@ export default function InterviewKitPage({ id }: { id: string }) {
               </p>
             )}
           </Card>
+
+          {k.ownQuestions && k.ownQuestions.length > 0 && (
+            <Card className="print-break">
+              <CardHeader
+                icon={NotebookPen}
+                title="سؤال‌های خود سازمان، به‌ترتیب مرحله"
+                subtitle="آنچه همکاران شما نوشته‌اند — جدا از پیشنهادهای تولیدشده، و مقدم بر آن‌ها پرسیده می‌شود."
+              />
+              <OwnQuestionsList items={k.ownQuestions} />
+            </Card>
+          )}
 
           {k.matched.length > 0 && (
             <Card>

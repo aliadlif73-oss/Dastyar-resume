@@ -6,7 +6,7 @@ import type { AiFile } from '../ai/provider';
 import { ingestDocument, labelForFileName } from '../ingest';
 import { systemSettings } from '../platform';
 import { assessText } from '../../src/lib/officeText';
-import type { CandidateEvaluation, EmploymentType, EvaluationMeta, JobStatus, Recommendation, ScreeningAnswers } from '../../src/types/screening';
+import type { CandidateEvaluation, EmploymentType, EvaluationMeta, JobStatus, Recommendation, RoleDoc, ScreeningAnswers } from '../../src/types/screening';
 import type { Department } from '../../src/types/app';
 import { matchesSearch } from '../../src/lib/normalizeFa';
 import { tehranIsoFromJalali } from '../tehran-time';
@@ -15,9 +15,36 @@ import { bankSummary, buildInterviewKit } from '../interview-kit';
 import { accessPayload, blockedByJob, canSeeJob, visibleJobIds, visibleJobs } from '../job-access';
 import type { JobAccessMode } from '../../src/types/screening';
 import { RequisitionError, attachJob, checkAttachable, detachJob, jobRequisitionPayload } from '../requisitions';
+import { QuestionError, bankOf, readQuestionInput, seedFromKit } from '../stage-questions';
 
 const EMPLOYMENT: EmploymentType[] = ['full-time', 'part-time', 'contract', 'remote', 'hybrid', 'internship'];
 const STATUS_LABEL: Record<JobStatus, string> = { open: 'باز', paused: 'متوقف', closed: 'بسته‌شده' };
+
+/**
+ * «سند شغلی» — the editable document, bounded and attributed. An empty field
+ * clears that line instead of keeping a stale sentence nobody meant to keep.
+ */
+function readRoleDoc(raw: unknown, actor: { id: string; name: string }): RoleDoc {
+  const d = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const teamRaw = Number(d.teamSize);
+  return {
+    responsibilities: str(d.responsibilities, 4000),
+    requirements: str(d.requirements, 4000),
+    success90: str(d.success90, 2000),
+    reportsTo: str(d.reportsTo, 120),
+    teamSize: Number.isFinite(teamRaw) && teamRaw > 0 ? Math.min(500, Math.round(teamRaw)) : null,
+    updatedAtISO: new Date().toISOString(),
+    updatedByName: actor.name,
+  };
+}
+
+function questionFail(res: express.Response, err: unknown): void {
+  if (err instanceof QuestionError) {
+    res.status(err.status).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
+    return;
+  }
+  throw err;
+}
 
 function employmentOf(v: unknown): EmploymentType | null {
   return typeof v === 'string' && (EMPLOYMENT as string[]).includes(v) ? (v as EmploymentType) : null;
@@ -165,7 +192,116 @@ export function jobRoutes(): express.Router {
     const rec = resumeId ? db.getResume(org.id, resumeId) : null;
     if (resumeId && !rec) return res.status(404).json({ error: 'رزومه یافت نشد.' });
     if (rec && rec.jobId !== job.id) return res.status(400).json({ error: 'این کارجو به این فرصت شغلی مربوط نیست.' });
-    res.json({ kit: buildInterviewKit({ org, job, candidate: rec }) });
+    // The workspace's own questions ride along with the generated kit: the
+    // interviewer should never have to open two screens to see what to ask.
+    const stages = db.stagesOf(job);
+    const own = db
+      .listStageQuestions(org.id, job.id)
+      .filter((q) => q.enabled)
+      .map((q) => ({
+        id: q.id,
+        stageId: q.stageId,
+        stageName: stages.find((s) => s.id === q.stageId)?.name || q.stageId,
+        text: q.text,
+        listen: q.listen,
+        red: q.red,
+        minutes: q.minutes,
+      }));
+    res.json({ kit: { ...buildInterviewKit({ org, job, candidate: rec }), ownQuestions: own } });
+  });
+
+  /**
+   * «سؤال‌های هر مصاحبه» — the workspace's own questions for this opening.
+   *
+   * Reading and writing are open to anyone who can see the opening (the person
+   * running the interview writes the questions); who can *see* the opening is
+   * decided by `blockedByJob`, not by a second rule invented here.
+   */
+  r.get('/jobs/:id/questions', (req, res) => {
+    const { org } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    if (blockedByJob(req, res, job)) return;
+    const rows = db.listStageQuestions(org.id, job.id);
+    res.json({ bank: bankOf(org.id, job, rows) });
+  });
+
+  r.post('/jobs/:id/questions', (req, res) => {
+    const { org } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    if (blockedByJob(req, res, job)) return;
+    try {
+      const input = readQuestionInput(job, req.body);
+      const row = db.saveStageQuestion({
+        id: db.uid('sq'),
+        orgId: org.id,
+        jobId: job.id,
+        ...input,
+        createdAtISO: new Date().toISOString(),
+        createdByName: actorOf(req).name,
+      });
+      res.status(201).json({ question: row, bank: bankOf(org.id, job, db.listStageQuestions(org.id, job.id)) });
+    } catch (err) {
+      questionFail(res, err);
+    }
+  });
+
+  /**
+   * «از کیت پیشنهادی بردار» — copy the composed kit's questions into the
+   * workspace's own bank for a chosen stage. Copied, not referenced: if the job's
+   * criteria change tomorrow, what the interviewer asked yesterday must not.
+   */
+  r.post('/jobs/:id/questions/import-kit', (req, res) => {
+    const { org } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    if (blockedByJob(req, res, job)) return;
+    const stageId = str(req.body?.stageId, 40);
+    const stages = db.stagesOf(job);
+    if (!stages.some((s) => s.id === stageId)) {
+      return res.status(400).json({ error: 'مرحلهٔ مصاحبه را از بین ستون‌های همین آگهی انتخاب کنید.', code: 'UNKNOWN_STAGE' });
+    }
+    const existing = db.listStageQuestions(org.id, job.id).filter((q) => q.stageId === stageId);
+    const kit = buildInterviewKit({ org, job, candidate: null });
+    const actor = actorOf(req);
+    const now = new Date().toISOString();
+    const taken = new Set(existing.map((q) => q.text));
+    const fresh = seedFromKit(job, stageId, actor.name, now, () => db.uid('sq'), kit).filter((q) => !taken.has(q.text));
+    if (!fresh.length) {
+      return res.json({ added: 0, bank: bankOf(org.id, job, db.listStageQuestions(org.id, job.id)) });
+    }
+    for (const q of fresh) db.saveStageQuestion({ ...q, orgId: org.id, jobId: job.id });
+    res.status(201).json({ added: fresh.length, bank: bankOf(org.id, job, db.listStageQuestions(org.id, job.id)) });
+  });
+
+  r.patch('/jobs/:id/questions/:questionId', (req, res) => {
+    const { org } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    if (blockedByJob(req, res, job)) return;
+    const row = db.getStageQuestion(org.id, req.params.questionId);
+    if (!row || row.jobId !== job.id) return res.status(404).json({ error: 'این سؤال در این آگهی نیست.' });
+    try {
+      // A partial edit keeps the fields it did not mention: the editor sends one
+      // field at a time and must not silently wipe «چه چیزی را بشنویم».
+      const merged = readQuestionInput(job, { ...row, ...(req.body || {}) });
+      const saved = db.saveStageQuestion({ ...row, ...merged });
+      res.json({ question: saved, bank: bankOf(org.id, job, db.listStageQuestions(org.id, job.id)) });
+    } catch (err) {
+      questionFail(res, err);
+    }
+  });
+
+  r.delete('/jobs/:id/questions/:questionId', (req, res) => {
+    const { org } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    if (blockedByJob(req, res, job)) return;
+    const row = db.getStageQuestion(org.id, req.params.questionId);
+    if (!row || row.jobId !== job.id) return res.status(404).json({ error: 'این سؤال در این آگهی نیست.' });
+    db.deleteStageQuestion(org.id, row.id);
+    res.json({ ok: true, bank: bankOf(org.id, job, db.listStageQuestions(org.id, job.id)) });
   });
 
   /** What the bank covers — the settings/docs page reads this instead of a static list. */
@@ -205,6 +341,7 @@ export function jobRoutes(): express.Router {
       // «نسخهٔ انگلیسی»: empty clears it, so the portal falls back honestly.
       ...(req.body?.titleEn !== undefined ? { titleEn: str(req.body.titleEn, 160) } : {}),
       ...(req.body?.descriptionEn !== undefined ? { descriptionEn: str(req.body.descriptionEn, 4000) } : {}),
+      ...(req.body?.roleDoc !== undefined ? { roleDoc: readRoleDoc(req.body.roleDoc, actorOf(req)) } : {}),
     });
     if (updated && status && status !== prevStatus) {
       db.logActivity(org.id, actorOf(req), 'job.status', `وضعیت «${updated.roleTitle}» را به «${STATUS_LABEL[status]}» تغییر داد`, { jobId: job.id });

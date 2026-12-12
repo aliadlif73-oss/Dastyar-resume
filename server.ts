@@ -36,6 +36,8 @@ import { developerRoutes } from './server/routes/developer';
 import { privacyRoutes } from './server/routes/privacy';
 import { referralRoutes } from './server/routes/referrals';
 import { hrisRoutes } from './server/routes/hris';
+import { learningRoutes } from './server/routes/learning';
+import { performanceRoutes } from './server/routes/performance';
 import { roomRoutes, roomsPublicRoutes } from './server/routes/rooms';
 import { inboxRoutes } from './server/routes/inbox';
 import { brandingRoutes } from './server/routes/branding';
@@ -177,6 +179,8 @@ async function startServer() {
   app.use('/api', developerRoutes()); // API keys + outbound webhooks (settings)
   app.use('/api', referralRoutes()); // «معرفی همکار»: program, links, reward approval
   app.use('/api', hrisRoutes()); // «انتقال به حقوق و دستمزد»: roster, CSV, signed push
+  app.use('/api', learningRoutes()); // «آموزش و توسعه»: courses, assignments, progress
+  app.use('/api', performanceRoutes()); // «مدیریت عملکرد»: templates, cycles, two-signed reviews
   app.use('/api', roomRoutes()); // «اتاق مصاحبهٔ زنده»: the host's side of the call
   app.use('/api', inboxRoutes()); // «کارتابل تأیید»: everything waiting on a human
   app.use('/api', brandingRoutes()); // «هویت سازمانی»: logo, colours, words, login copy

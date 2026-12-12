@@ -1,5 +1,6 @@
 import type { OrgBranding } from './branding';
 import type { OfferApprovalConfig } from './offers';
+import type { OrgProfile } from './org-profile';
 // ================================================================
 // HOVIDA — workspace (multi-tenant SaaS) types shared by client & server.
 // ================================================================
@@ -28,6 +29,11 @@ export interface OrgPublic {
    */
   careerSlug: string;
   careerAbout: string;
+  /**
+   * «پروفایل سازمان» — mission, culture, benefits and the hiring process, in the
+   * team's own words. Empty sections are simply not shown on the portal.
+   */
+  profile?: OrgProfile;
   /**
    * «پورتال دوزبانه»: `fa` is always on; adding `en` puts a language switch on
    * the public portal and English metadata for search engines.

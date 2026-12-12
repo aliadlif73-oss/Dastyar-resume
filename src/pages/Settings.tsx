@@ -42,6 +42,7 @@ import type { Department, Role, TeamMember } from '../types/app';
 import type { RetentionAction } from '../types/retention';
 import { IntegrationsTab } from './settings/IntegrationsTab';
 import { OfferApprovalCard } from '../components/settings/OfferApprovalCard';
+import { OrgProfileCard } from '../components/settings/OrgProfileCard';
 import { ReferralCard } from '../components/settings/ReferralCard';
 import { EeoCard } from '../components/settings/EeoCard';
 import { DeveloperTab } from './settings/DeveloperTab';
@@ -51,6 +52,7 @@ const AssessmentsTab = lazy(() => import('./settings/AssessmentsTab'));
 
 type SettingsTab =
   | 'org'
+  | 'profile'
   | 'branding'
   | 'departments'
   | 'team'
@@ -1264,6 +1266,7 @@ function RetentionCard() {
 
 const TAB_LABELS: Record<SettingsTab, string> = {
   org: 'سازمان',
+  profile: 'پروفایل و فرهنگ',
   branding: 'هویت سازمانی',
   departments: 'دپارتمان‌ها',
   team: 'تیم',
@@ -1294,6 +1297,7 @@ export default function Settings({ tab }: { tab: string }) {
         onChange={(t) => navigate(`/app/settings/${t}`, { keepScroll: true })}
         items={[
           { id: 'org', label: TAB_LABELS.org, icon: Building2 },
+          { id: 'profile', label: TAB_LABELS.profile, icon: Sparkles },
           { id: 'branding', label: TAB_LABELS.branding, icon: Palette },
           { id: 'departments', label: TAB_LABELS.departments, icon: LayoutGrid },
           { id: 'team', label: TAB_LABELS.team, icon: Users },
@@ -1317,6 +1321,7 @@ export default function Settings({ tab }: { tab: string }) {
           <RetentionCard />
         </>
       )}
+      {current === 'profile' && <OrgProfileCard />}
       {current === 'branding' && (
         <Suspense fallback={<Skeleton className="h-64" />}>
           <BrandingTab />

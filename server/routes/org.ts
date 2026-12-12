@@ -7,6 +7,7 @@ import { aiStatus, testConnection } from '../ai/provider';
 import { isEnvAdmin } from '../platform';
 import { h, oneOf, str } from './util';
 import { RetentionError, policyOf, preview, savePolicy, sweep } from '../retention';
+import { ProfileError, readinessOf, saveProfile } from '../org-profile';
 import { randomPassword } from '../scim';
 
 function members(orgId: string, meId: string): TeamMember[] {
@@ -283,6 +284,32 @@ export function orgRoutes(): express.Router {
     h(async (_req, res) => {
       const result = await testConnection();
       res.json({ ...result, status: aiStatus() });
+    })
+  );
+
+  // ------------------------------------------------------- «پروفایل سازمان» ---
+  /** Everyone may read what the company says about itself; only admins write it. */
+  r.get(
+    '/org/profile',
+    h(async (req, res) => {
+      const { org } = ctxOf(req);
+      const profile = db.normalizeOrgProfile(org.profile);
+      res.json({ profile, readiness: readinessOf(profile) });
+    })
+  );
+
+  r.put(
+    '/org/profile',
+    requireRole('admin'),
+    h(async (req, res) => {
+      const { org, user } = ctxOf(req);
+      try {
+        const saved = saveProfile(org.id, { id: user.id, name: user.name }, req.body || {});
+        res.json(saved);
+      } catch (err) {
+        if (err instanceof ProfileError) return res.status(err.status).json({ error: err.message, code: err.code });
+        throw err;
+      }
     })
   );
 

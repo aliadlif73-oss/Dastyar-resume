@@ -11,6 +11,7 @@ import {
   NotebookText,
   ExternalLink,
   FileStack,
+  FileText,
   Globe,
   ListChecks,
   Lock,
@@ -38,6 +39,7 @@ import { AnalysisProgress } from '../components/jobs/AnalysisProgress';
 import { CriteriaEditor, QuestionsEditor } from '../components/jobs/JobEditors';
 import { UploadDropzone } from '../components/jobs/UploadDropzone';
 import { JobAccessModal } from '../components/jobs/JobAccessModal';
+import { StageQuestionsPanel } from '../components/jobs/StageQuestions';
 import { PublicationCard } from '../components/jobs/PublicationCard';
 import { RequisitionPanel } from '../components/jobs/RequisitionPanel';
 import {
@@ -67,7 +69,7 @@ import {
   toast,
 } from '../components/ui';
 import { RejectModal } from '../components/candidates/CandidateModals';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { useAuth, useCan } from '../lib/auth';
 import { useAnalysis } from '../lib/analysis';
 import { clearCompare, forgetCompareJob, removeFromCompare, toggleCompare } from '../lib/compare';
@@ -78,9 +80,9 @@ import { candidateName, faDate, faNumber, toPersianDigits } from '../lib/format'
 import { navigate, setQuery, useLocation } from '../lib/router';
 import { useAsync, useDebounced, useMediaQuery } from '../lib/useAsync';
 import { useTitle } from '../lib/useTitle';
-import type { DecisionFilter, DecisionStatus, Job, JobAccessPayload, MatchFilter, NoveltyFilter, ResumeListItem, ResumeSort } from '../types/screening';
+import type { DecisionFilter, DecisionStatus, Job, JobAccessPayload, MatchFilter, NoveltyFilter, ResumeListItem, ResumeSort, RoleDoc } from '../types/screening';
 
-type JobTab = 'candidates' | 'board' | 'interviews' | 'requisition' | 'criteria' | 'publish';
+type JobTab = 'candidates' | 'board' | 'interviews' | 'roledoc' | 'questions' | 'requisition' | 'criteria' | 'publish';
 
 function EditJobModal({ job, open, onClose, onSaved }: { job: Job; open: boolean; onClose: () => void; onSaved: (j: Job) => void }) {
   const [roleTitle, setRoleTitle] = useState(job.roleTitle);
@@ -181,6 +183,205 @@ function EditJobModal({ job, open, onClose, onSaved }: { job: Job; open: boolean
         </div>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * «سند شغلی» — the role as a human wrote it.
+ *
+ * Deliberately not merged with «معیارها»: the criteria are the machine's reading
+ * of the role and they drive screening, while this document is what a candidate
+ * reads before applying and what a new hire opens in week one. If the document
+ * is empty the panel says so rather than filling it with the AI's guess.
+ */
+function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
+  const empty: RoleDoc = {
+    responsibilities: '',
+    requirements: '',
+    success90: '',
+    reportsTo: '',
+    teamSize: null,
+    updatedAtISO: null,
+    updatedByName: null,
+  };
+  const [form, setForm] = useState<RoleDoc>({ ...empty, ...(job.roleDoc || {}) });
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
+
+  useEffect(() => {
+    setForm({ ...empty, ...(job.roleDoc || {}) });
+    setDirty(false);
+  }, [job.id, job.roleDoc?.updatedAtISO]);
+
+  const patch = (next: Partial<RoleDoc>) => {
+    setForm((f) => ({ ...f, ...next }));
+    setDirty(true);
+  };
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.jobs.update(job.id, {
+        roleDoc: {
+          responsibilities: form.responsibilities,
+          requirements: form.requirements,
+          success90: form.success90,
+          reportsTo: form.reportsTo,
+          teamSize: form.teamSize,
+        },
+      });
+      toast('سند شغلی ذخیره شد.');
+      setDirty(false);
+      onSaved();
+    } catch (e: any) {
+      toast(e instanceof ApiError ? e.message : 'ذخیره ممکن نشد.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const bullets = (text: string) =>
+    text
+      .split('\n')
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean);
+
+  const filled = [form.responsibilities, form.requirements, form.success90, form.reportsTo].filter((v) => v.trim()).length;
+  const completeness = Math.round((filled / 4) * 100);
+
+  return (
+    <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-5">
+      <Card>
+        <CardHeader
+          icon={FileText}
+          title="سند شغلی"
+          subtitle="مسئولیت‌ها، الزامات و «۹۰ روز اول» — چیزی که هم کارجو پیش از درخواست می‌خواند و هم تازه‌وارد در هفتهٔ اول."
+          action={
+            <Button variant="secondary" size="sm" onClick={() => setPreview((p) => !p)}>
+              {preview ? 'ویرایش' : 'پیش‌نمایش کارجو'}
+            </Button>
+          }
+        />
+        {preview ? (
+          <div className="flex flex-col gap-4 text-[13px] leading-[1.9] text-ink-2">
+            {filled === 0 ? (
+              <p className="text-ink-4">هنوز چیزی نوشته نشده؛ کارجو در پورتال همین را می‌بیند: «سند شغلی برای این نقش منتشر نشده است».</p>
+            ) : (
+              <>
+                {form.responsibilities.trim() && (
+                  <div>
+                    <p className="font-bold text-ink mb-1">مسئولیت‌ها</p>
+                    <ul className="list-disc pr-5 flex flex-col gap-1">
+                      {bullets(form.responsibilities).map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {form.requirements.trim() && (
+                  <div>
+                    <p className="font-bold text-ink mb-1">آنچه باید بداند</p>
+                    <ul className="list-disc pr-5 flex flex-col gap-1">
+                      {bullets(form.requirements).map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {form.success90.trim() && (
+                  <div>
+                    <p className="font-bold text-ink mb-1">۹۰ روز اول</p>
+                    <p className="whitespace-pre-wrap">{form.success90}</p>
+                  </div>
+                )}
+                <p className="text-[12px] text-ink-3">
+                  {form.reportsTo ? `گزارش به: ${form.reportsTo}` : ''}
+                  {form.teamSize ? `${form.reportsTo ? ' · ' : ''}تیم ${toPersianDigits(form.teamSize)} نفره` : ''}
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <TextArea
+              label="مسئولیت‌ها"
+              hint="هر خط یک مسئولیت. جمله را با فعل شروع کنید: «مدیریت…»، «ساختن…»"
+              rows={5}
+              maxLength={2000}
+              value={form.responsibilities}
+              onChange={(e) => patch({ responsibilities: e.target.value })}
+            />
+            <TextArea
+              label="آنچه باید بداند (الزامات)"
+              hint="مهارت و تجربهٔ واقعاً لازم — نه فهرست آرزوها."
+              rows={5}
+              maxLength={2000}
+              value={form.requirements}
+              onChange={(e) => patch({ requirements: e.target.value })}
+            />
+            <TextArea
+              label="۹۰ روز اول"
+              hint="در پایان سه ماه چه چیزی تحویل داده شده باشد؟ همین بند در ارزیابی عملکرد هم به کار می‌آید."
+              rows={4}
+              maxLength={1500}
+              value={form.success90}
+              onChange={(e) => patch({ success90: e.target.value })}
+            />
+            <div className="grid sm:grid-cols-2 gap-3">
+              <TextInput label="گزارش به (اختیاری)" value={form.reportsTo} onChange={(e) => patch({ reportsTo: e.target.value })} placeholder="مدیر مهندسی" />
+              <TextInput
+                label="اندازهٔ تیم (اختیاری)"
+                latin
+                inputMode="numeric"
+                value={form.teamSize === null ? '' : String(form.teamSize)}
+                onChange={(e) => patch({ teamSize: e.target.value ? Number(e.target.value.replace(/[^\d]/g, '')) || null : null })}
+                placeholder="۵"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-2 pt-3">
+              <span className="text-[11.5px] text-ink-4">
+                {form.updatedByName
+                  ? `آخرین ویرایش: ${form.updatedByName}${form.updatedAtISO ? ` · ${faDate(form.updatedAtISO)}` : ''}`
+                  : 'هنوز ذخیره نشده است'}
+              </span>
+              <div className="flex items-center gap-2">
+                {dirty && <span className="text-[11.5px] text-review-ink">تغییرات ذخیره‌نشده</span>}
+                <Button onClick={() => void save()} loading={busy} disabled={!dirty}>
+                  ذخیره
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Card>
+
+      <div className="flex flex-col gap-3">
+        <Card>
+          <p className="text-[12px] font-semibold text-ink-2 mb-2">کامل بودن سند</p>
+          <div className="h-1.5 rounded-full bg-line-2 overflow-hidden">
+            <div className="h-full bg-brand transition-all" style={{ width: `${Math.max(2, completeness)}%` }} />
+          </div>
+          <p className="text-[11.5px] text-ink-3 mt-2">{toPersianDigits(filled)} از ۴ بخش نوشته شده است.</p>
+          <ul className="mt-3 flex flex-col gap-1 text-[11.5px]">
+            {[
+              ['مسئولیت‌ها', form.responsibilities],
+              ['الزامات', form.requirements],
+              ['۹۰ روز اول', form.success90],
+              ['گزارش‌دهی', form.reportsTo],
+            ].map(([label, value]) => (
+              <li key={label} className="flex items-center justify-between gap-2">
+                <span className="text-ink-2">{label}</span>
+                <span className={value.trim() ? 'text-brand-stronger' : 'text-ink-4'}>{value.trim() ? 'نوشته شده' : 'خالی'}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+        <Callout tone="info">
+          سند شغلی جای «معیارهای ارزیابی» را نمی‌گیرد: معیارها قاعدهٔ غربال‌اند، این سند قرارِ انسانی. یکی را با دیگری قاطی نکنید.
+        </Callout>
+      </div>
+    </div>
   );
 }
 
@@ -662,6 +863,8 @@ export default function JobDetail({ id }: { id: string }) {
           { id: 'candidates', label: 'کاندیداها', count: s.total },
           { id: 'board', label: 'تختهٔ جذب', icon: Columns3, count: s.total },
           { id: 'interviews', label: 'جلسه‌های مصاحبه', icon: CalendarClock, count: interviews.length || undefined },
+          { id: 'roledoc', label: 'سند شغلی', icon: FileText },
+          { id: 'questions', label: 'سؤال‌های مصاحبه', icon: ListChecks },
           { id: 'requisition', label: 'نیازمندسنجی', icon: FileCheck2 },
           { id: 'criteria', label: 'معیارها و پرسش‌نامه', icon: ListChecks },
           { id: 'publish', label: 'انتشار', icon: Globe2 },
@@ -737,6 +940,10 @@ export default function JobDetail({ id }: { id: string }) {
           )}
         </Card>
       )}
+
+      {tab === 'roledoc' && <RoleDocPanel job={job} onSaved={() => jobQ.refresh()} />}
+
+      {tab === 'questions' && <StageQuestionsPanel jobId={job.id} />}
 
       {tab === 'requisition' && (
         <RequisitionPanel jobId={id} departmentId={job.departmentId} payload={jobQ.data?.requisition} onChange={() => jobQ.refresh()} />
