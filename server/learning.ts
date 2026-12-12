@@ -62,6 +62,10 @@ function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T)
 /** Everyone who can be enrolled: hired people (from the onboarding plan) + members. */
 export function peopleOf(orgId: string): TrainingOverview['people'] {
   const out: TrainingOverview['people'] = [];
+  // The onboarding plan stores the department *name*, so it is mapped back to
+  // the workspace's own id — the enrolment dialog filters by it.
+  const departments = db.getOrg(orgId)?.departments || [];
+  const departmentIdByName = new Map(departments.map((d) => [d.name, d.id]));
   for (const plan of db.listOnboarding(orgId)) {
     if (plan.status === 'cancelled') continue;
     out.push({
@@ -69,7 +73,7 @@ export function peopleOf(orgId: string): TrainingOverview['people'] {
       id: plan.resumeId,
       name: plan.candidateName,
       subtitle: `${plan.jobTitle || 'استخدام تازه'}${plan.startDateJalali ? ` · شروع ${plan.startDateJalali}` : ''}`,
-      departmentId: null,
+      departmentId: (plan.departmentName && departmentIdByName.get(plan.departmentName)) || null,
     });
   }
   for (const member of db.listMembers(orgId)) {

@@ -503,7 +503,7 @@ function AssignModal({
   onSaved,
 }: {
   course: TrainingCourse | null;
-  people: { kind: 'hire' | 'member'; id: string; name: string; subtitle: string }[];
+  people: { kind: 'hire' | 'member'; id: string; name: string; subtitle: string; departmentId?: string | null }[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -511,6 +511,17 @@ function AssignModal({
   const [due, setDue] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  // «فقط دپارتمان هدف» — a course written for sales is most often given to sales,
+  // but the filter is off by default so nobody's name silently disappears.
+  const [onlyDept, setOnlyDept] = useState(false);
+
+  const targetDept = course?.departmentId || null;
+  const offered = people.filter((p) => {
+    if (onlyDept && targetDept && p.departmentId && p.departmentId !== targetDept) return false;
+    const q = query.trim();
+    return !q || p.name.includes(q) || p.subtitle.includes(q);
+  });
 
   const save = async () => {
     if (!course) return;
@@ -557,8 +568,19 @@ function AssignModal({
             هنوز کسی برای ثبت‌نام نیست. افراد از «تحویل پس از استخدام» (استخدام‌شده‌ها) و اعضای تیم می‌آیند.
           </Callout>
         ) : (
-          <div className="max-h-64 overflow-y-auto hv-scroll rounded-control border border-line-2 divide-y divide-line-2">
-            {people.map((p) => {
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <TextInput placeholder="جست‌وجوی نام یا نقش" value={query} onChange={(e) => setQuery(e.target.value)} wrapperClassName="flex-1 min-w-[180px]" />
+              {targetDept && (
+                <label className="flex items-center gap-1.5 text-[12px] text-ink-2">
+                  <input type="checkbox" checked={onlyDept} onChange={(e) => setOnlyDept(e.target.checked)} />
+                  فقط دپارتمان هدف
+                </label>
+              )}
+            </div>
+            <div className="max-h-64 overflow-y-auto hv-scroll rounded-control border border-line-2 divide-y divide-line-2">
+            {offered.length === 0 && <p className="px-3 py-2 text-[12px] text-ink-4">کسی با این جست‌وجو پیدا نشد.</p>}
+            {offered.map((p) => {
               const key = `${p.kind}:${p.id}`;
               return (
                 <label key={key} className="flex items-center gap-2 px-3 py-2 text-[12.5px] cursor-pointer hover:bg-canvas">
@@ -572,7 +594,8 @@ function AssignModal({
                 </label>
               );
             })}
-          </div>
+            </div>
+          </>
         )}
         <TextInput label="مهلت (شمسی، اختیاری)" value={due} onChange={(e) => setDue(e.target.value)} placeholder="۱۴۰۵/۰۹/۳۰" latin />
         <TextArea label="یادداشت برای فرد (اختیاری)" value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={400} />
