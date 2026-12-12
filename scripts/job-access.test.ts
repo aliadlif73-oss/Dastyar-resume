@@ -165,6 +165,25 @@ async function main() {
       'a member cannot move a candidate of a hidden opening'
     );
 
+    // Sourcing writes into a funnel: importing candidates into an opening they
+    // cannot see would put names into a list they were never shown.
+    const secretCsv = [
+      'First Name,Last Name,Headline,Email',
+      'سارا,کاویانی,«مدیر مالی»,sara.k@example.ir',
+    ].join('\r\n');
+    const m2Import = await call('POST', '/api/sourcing/csv', M2, { csv: secretCsv, departmentId: dept.id, jobId: secret.id, openToWorkOnly: true });
+    assert(m2Import.status === 403, 'a member cannot import candidates into a hidden opening', String(m2Import.status));
+    const m2Preview = await call('POST', '/api/sourcing/csv/preview', M2, { csv: secretCsv, departmentId: dept.id, jobId: secret.id });
+    assert(m2Preview.status === 403, 'nor preview a file against it', String(m2Preview.status));
+    const m2Brief = await call('POST', '/api/sourcing/brief', M2, { departmentId: dept.id, jobId: secret.id, prompt: 'مدیر مالی' });
+    assert(m2Brief.status === 403, 'nor ask for its sourcing brief', String(m2Brief.status));
+    const m2Search = await call('POST', '/api/sourcing/searches', M2, { departmentId: dept.id, jobId: secret.id, query: 'مدیر مالی' });
+    assert(m2Search.status === 403, 'nor start a search filed under it', String(m2Search.status));
+    const m2Reuse = await call('POST', `/api/sourcing/searches/${imported.json.search.id}/import`, M2, { profileId, jobId: secret.id });
+    assert(m2Reuse.status === 403, "and a saved search cannot be used as a door into it", String(m2Reuse.status));
+    const m1Import = await call('POST', '/api/sourcing/csv', M1, { csv: secretCsv, departmentId: dept.id, jobId: secret.id, openToWorkOnly: true });
+    assert(m1Import.status === 200, 'the chosen member can still import into it', `${m1Import.status} ${m1Import.json?.error || ''}`);
+
     const search = await call('GET', `/api/search?q=${encodeURIComponent('مدیر مالی')}`, M2);
     assert(!search.json.jobs.some((j: any) => j.id === secret.id), 'search does not reveal the opening');
     assert(!search.json.candidates.some((c: any) => c.id === candidate.id), 'nor its candidate');

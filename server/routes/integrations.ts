@@ -13,7 +13,7 @@ import express from 'express';
 import * as db from '../db';
 import { actorOf, ctxOf, requireRole } from '../auth';
 import { blindOn, blockedByBlind, knownNames, maskText } from '../blind';
-import { visibleJobIds } from '../job-access';
+import { blockedByJob, visibleJobIds } from '../job-access';
 import { clearTurn, saveTurn, turnStatus } from '../turn';
 import { h, str } from './util';
 import { evaluateResume } from '../ai/screening';
@@ -788,6 +788,9 @@ export function integrationRoutes(): express.Router {
       if (!department) return res.status(400).json({ error: 'دپارتمان را انتخاب کنید.' });
       const job = str(req.body?.jobId, 80) ? db.getJob(org.id, str(req.body?.jobId, 80)) : null;
       if (req.body?.jobId && !job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // A brief is written from the opening's own document, so a member cannot
+      // ask one for an opening that was not shared with them.
+      if (job && blockedByJob(req, res, job)) return;
       const brief: SourcingBrief = await buildSearchBrief({
         prompt: str(req.body?.prompt, 3000),
         department,
@@ -825,6 +828,14 @@ export function integrationRoutes(): express.Router {
   r.post(
     '/sourcing/csv/preview',
     h(async (req, res) => {
+      // The preview returns candidate rows, so a destination opening must be one
+      // this person can see — otherwise it is a way to read into a hidden funnel.
+      const previewJobId = str(req.body?.jobId, 80);
+      if (previewJobId) {
+        const previewJob = db.getJob(ctxOf(req).org.id, previewJobId);
+        if (!previewJob) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+        if (blockedByJob(req, res, previewJob)) return;
+      }
       const text = csvTextOf(req, res);
       if (text === null) return;
       const result = profilesFromCsv(text, str(req.body?.separator, 1) || undefined);
@@ -860,6 +871,9 @@ export function integrationRoutes(): express.Router {
       const jobId = str(req.body?.jobId, 80) || null;
       const job = jobId ? db.getJob(org.id, jobId) : null;
       if (jobId && !job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // The same per-job lock as the board: importing candidates into a
+      // confidential opening would put names into a funnel its owner hid.
+      if (job && blockedByJob(req, res, job)) return;
 
       const text = csvTextOf(req, res);
       if (text === null) return;
@@ -987,6 +1001,9 @@ export function integrationRoutes(): express.Router {
       const jobId = str(req.body?.jobId, 80) || null;
       const job = jobId ? db.getJob(org.id, jobId) : null;
       if (jobId && !job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // The same per-job lock as the board: importing candidates into a
+      // confidential opening would put names into a funnel its owner hid.
+      if (job && blockedByJob(req, res, job)) return;
 
       const briefInput = req.body?.brief;
       const prompt = str(req.body?.prompt, 3000);
@@ -1111,13 +1128,17 @@ export function integrationRoutes(): express.Router {
       const profile: SourcingProfile | undefined = search.results.find((p) => p.id === profileId);
       if (!profile) return res.status(404).json({ error: 'این پروفایل در نتایج این جست‌وجو نیست.' });
 
-      const existingId = search.imported[profile.id];
-      const existing = existingId ? db.getResume(org.id, existingId) : null;
-      if (existing) return res.json({ record: db.toListItem(existing), alreadyImported: true });
-
       const jobId = str(req.body?.jobId, 80) || search.jobId || '';
       const job = db.getJob(org.id, jobId);
       if (!job) return res.status(400).json({ error: 'فرصت شغلی مقصد را انتخاب کنید.' });
+      // The access check comes *before* the «already imported» shortcut, because
+      // that shortcut returns the record itself: answering it first was a way to
+      // read a candidate of an opening this person cannot open.
+      if (blockedByJob(req, res, job)) return;
+
+      const existingId = search.imported[profile.id];
+      const existing = existingId ? db.getResume(org.id, existingId) : null;
+      if (existing) return res.json({ record: db.toListItem(existing), alreadyImported: true });
       if (job.status === 'closed') return res.status(409).json({ error: 'این فرصت شغلی بسته است؛ برای افزودن کاندید آن را باز کنید.' });
 
       const text = profileToResumeText(profile);
