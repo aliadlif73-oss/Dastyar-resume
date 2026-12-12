@@ -335,6 +335,8 @@ export default function Training() {
       {busy && <span className="sr-only" role="status">در حال ذخیره…</span>}
       <p className="text-[11px] text-ink-4 mt-4 leading-relaxed">
         هیچ دوره‌ای خودکار «تمام‌شده» نمی‌شود و هیچ دوره‌ای جلوی استخدام یا پیشنهاد را نمی‌گیرد؛ این بخش سابقهٔ رشد است، نه دروازه.
+        {' '}
+        <span dir="ltr" className="font-mono">docs/LEARNING.md</span>
       </p>
     </div>
   );

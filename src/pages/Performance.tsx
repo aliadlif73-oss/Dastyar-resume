@@ -279,6 +279,11 @@ export default function Performance() {
           overview.reload();
         }}
       />
+      <p className="text-[11px] text-ink-4 mt-4 leading-relaxed">
+        نمره فقط از معیارهای نوشته‌شده می‌آید و هر دو طرف امضا می‌کنند؛ اعتراض کارمند پاک نمی‌شود.{' '}
+        <span dir="ltr" className="font-mono">docs/PERFORMANCE.md</span>
+      </p>
+
       {detailFor && <CycleDetail cycleId={detailFor} onClose={() => setDetailFor(null)} onChanged={overview.reload} />}
       <PeopleModal
         cycle={peopleFor}
