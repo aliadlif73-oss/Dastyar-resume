@@ -21,7 +21,7 @@ import { base32Decode, base32Encode, generateRecoveryCodes, generateSecret, hash
 import fs from 'fs';
 import path from 'path';
 import type { JobUnderstanding, StageQuestion } from '../src/types/screening';
-import { scoreOf } from '../server/performance';
+import { daysBetween, rolePromiseOf, scoreOf } from '../server/performance';
 import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
 import { publicProfileOf, readinessOf } from '../server/org-profile';
 import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
@@ -913,6 +913,18 @@ const u: JobUnderstanding = {
   assert(blank.candidateName === null && blank.contact === null, 'applicant: a blank form leaves the record alone');
   mergeApplicantIdentity(blank, undefined);
   assert(blank.candidateName === null, 'applicant: no identity passed is a no-op');
+}
+
+// ---- «۹۰ روز اول» در ارزیابی عملکرد: فقط از سند شغلی خودِ همان استخدام ----
+{
+  // A member was not hired through this workspace: there is no opening to take a
+  // promise from, and we do not invent one from a job title.
+  assert(rolePromiseOf('org_none', 'member', 'u1') === null, 'performance: a member has no role promise to show');
+  assert(rolePromiseOf('org_none', 'hire', 'unknown-resume') === null, 'performance: an unknown hire yields nothing, not a blank promise');
+  // The day count is derived from a real date, and an unreadable date is «unknown».
+  assert(daysBetween('2026-01-01T00:00:00.000Z', '2026-01-31T00:00:00.000Z') === 30, 'performance: the day count is real days');
+  assert(daysBetween('2026-01-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z') === 0, 'performance: a future start date is not a negative history');
+  assert(daysBetween(null, '2026-01-01T00:00:00.000Z') === null, 'performance: no start date, no count');
 }
 
 // ---- «·» never touches a number on screen ----

@@ -130,6 +130,14 @@ export interface ReviewEvidence {
   onboarding: { done: number; total: number; startDateJalali: string | null } | null;
   /** Months since the start date, when known. */
   tenureMonths: number | null;
+  /**
+   * «۹۰ روز اول» — the promise written in this person's role document, verbatim.
+   * The reviewer reads the same sentence the candidate read before applying; it
+   * is context for the review, never a score and never auto-checked.
+   */
+  roleDoc: { jobId: string; jobTitle: string; success90: string; reportsTo: string; versionN: number | null } | null;
+  /** Days since the first working day, when the start date is known. */
+  daysSinceStart: number | null;
 }
 
 export interface ReviewOverview {

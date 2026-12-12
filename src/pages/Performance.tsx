@@ -463,6 +463,31 @@ function SheetModal({ id, onClose, onChanged }: { id: string | null; onClose: ()
               </li>
               <li>سابقه: {sheet.evidence.tenureMonths !== null ? `${toPersianDigits(sheet.evidence.tenureMonths)} ماه` : 'نامشخص'}</li>
             </ul>
+            {sheet.evidence.roleDoc ? (
+              <div className="mt-2 border-t border-line-2 pt-2">
+                <p className="text-[11.5px] text-ink-3">
+                  «۹۰ روز اول» نوشته‌شده برای سمت {sheet.evidence.roleDoc.jobTitle}
+                  {sheet.evidence.roleDoc.versionN ? `، نسخهٔ ${toPersianDigits(sheet.evidence.roleDoc.versionN)}` : ''}
+                  {sheet.evidence.roleDoc.reportsTo ? `، گزارش به ${sheet.evidence.roleDoc.reportsTo}` : ''}:
+                </p>
+                {sheet.evidence.roleDoc.success90 ? (
+                  <p className="text-[11.5px] text-ink-2 mt-1 whitespace-pre-wrap leading-relaxed">{sheet.evidence.roleDoc.success90}</p>
+                ) : (
+                  <p className="text-[11.5px] text-ink-4 mt-1">این سند «۹۰ روز اول» ندارد؛ فقط خط گزارش‌دهی نوشته شده است.</p>
+                )}
+                {sheet.evidence.daysSinceStart !== null && (
+                  <p className="text-[11px] text-ink-4 mt-1">
+                    {sheet.evidence.daysSinceStart < 90
+                      ? `${toPersianDigits(90 - sheet.evidence.daysSinceStart)} روز از پنجرهٔ ۹۰ روز باقی است.`
+                      : `${toPersianDigits(sheet.evidence.daysSinceStart)} روز از شروع کار گذشته است.`}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-ink-4 mt-2 border-t border-line-2 pt-2 leading-relaxed">
+                این فرد از طریق HOVIDA استخدام نشده یا سند شغلی آگهی‌اش «۹۰ روز اول» ندارد؛ پس وعده‌ای برای نشان دادن نیست — چیزی هم حدس زده نمی‌شود.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col gap-3">

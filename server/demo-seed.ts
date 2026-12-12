@@ -23,6 +23,7 @@ import type { InterviewFeedback } from '../src/types/pipeline';
 import { formatJalaliDate } from '../src/utils/jalali';
 import { tehranJalaliOf } from './tehran-time';
 import { createPlan } from './onboarding';
+import { acknowledgeRoleDoc, readRoleDoc } from './role-doc';
 import { memberCode } from './referrals';
 
 // ---------------------------------------------------------------------------
@@ -116,6 +117,8 @@ interface DemoJob {
   by: Who;
   status: 'open' | 'paused' | 'closed';
   source: 'ai' | 'template';
+  /** The role document HR wrote before publishing — what a candidate reads. */
+  roleDoc?: { responsibilities: string; requirements: string; success90: string; reportsTo: string; teamSize: number };
   candidates: DemoCandidate[];
 }
 
@@ -456,6 +459,16 @@ const JOBS: DemoJob[] = [
   {
     deptId: 'it',
     title: 'کارشناس پشتیبانی شبکه و سیستم‌ها',
+    // Written the way HR would: this is what a candidate reads, and what the
+    // review of the person hired into it later points back at.
+    roleDoc: {
+      responsibilities:
+        'پاسخ به تیکت‌های کارکنان دربارهٔ شبکه، ایمیل و دسترسی‌ها\nنگهداری و به‌روزرسانی تجهیزات و مستندات فنی\nثبت و پیگیری رخدادها تا بسته شدن',
+      requirements: 'سه سال تجربهٔ پشتیبانی شبکه\nتسلط بر ویندوز سرور و اکتیو دایرکتوری\nتوانایی نوشتن دستورالعمل برای کاربر غیرفنی',
+      success90: 'پاسخ اول به تیکت‌ها زیر یک ساعت کاری، مستندسازی دستورالعمل پشتیبان‌گیری، و تحویل همهٔ لپ‌تاپ‌های تازه‌وارد با دسترسی درست.',
+      reportsTo: 'مدیر فناوری اطلاعات',
+      teamSize: 4,
+    },
     location: 'تهران',
     type: 'hybrid',
     notes: 'پشتیبانی ۱۵۰ کاربر، نگهداری سرورها و شبکه دو شعبه، مستندسازی و پشتیبان‌گیری.',
@@ -698,6 +711,14 @@ export async function createDemoWorkspace(ttlMs: number = DEMO_TTL_MS): Promise<
       daysAgo(spec.createdAgo)
     );
     db.logActivity(org.id, actor(spec.by), 'job.created', `فرصت شغلی «${spec.title}» را ایجاد کرد`, { jobId: job.id, at: daysAgo(spec.createdAgo) });
+    if (spec.roleDoc) {
+      // Version 1 today, version 2 a week later (the team size changed), signed by
+      // HR — so the versions panel and the signatures open with real content.
+      const writtenAt = daysAgo(Math.max(1, spec.createdAgo - 2)).toISOString();
+      const first = readRoleDoc({ ...spec.roleDoc, teamSize: spec.roleDoc.teamSize + 1 }, actor(spec.by), null, writtenAt);
+      const second = readRoleDoc(spec.roleDoc, actor('maryam'), first, daysAgo(Math.max(1, spec.createdAgo - 9)).toISOString());
+      db.updateJob(org.id, job.id, { roleDoc: acknowledgeRoleDoc(second, actor('maryam'), daysAgo(Math.max(1, spec.createdAgo - 9)).toISOString()) || second });
+    }
     created.push({ id: job.id, title: spec.title, deptId: spec.deptId });
 
     let i = 0;
@@ -1361,6 +1382,32 @@ export async function createDemoWorkspace(ttlMs: number = DEMO_TTL_MS): Promise<
     ackNote: 'با بازخورد زودتر موافقم و از این هفته پاسخ‌ها را روز بعد می‌فرستم. در مورد کیفیت تحویل، بازبینی به‌خاطر تغییر نیاز مشتری بود.',
     updatedAtISO: daysAgo(4).toISOString(),
   });
+  // A draft review for the person hired into the support role: opening it shows
+  // the «۹۰ روز اول» they were promised next to the rubric — the one place the
+  // role document and the performance review meet.
+  const hirePlan = db.listOnboarding(org.id).find((plan) => plan.jobId === db.listJobs(org.id).find((j) => j.roleTitle.includes('پشتیبانی شبکه'))?.id);
+  if (hirePlan) {
+    db.saveReviewAnswer({
+      id: db.uid('rev'),
+      orgId: org.id,
+      cycleId: seedCycle.id,
+      subjectKind: 'hire',
+      subjectId: hirePlan.resumeId,
+      subjectName: hirePlan.candidateName,
+      reviewerKind: 'member',
+      reviewerId: people.you.id,
+      reviewerName: people.you.name,
+      status: 'draft',
+      answers: [],
+      strengths: '',
+      improvements: '',
+      overall: null,
+      submittedAtISO: null,
+      acknowledgedAtISO: null,
+      ackNote: '',
+      updatedAtISO: daysAgo(1).toISOString(),
+    });
+  }
   db.logActivity(org.id, actor('maryam'), 'settings.changed', `دورهٔ «${seedCourse.title}» را در کاتالوگ آموزش ثبت کرد`, { at: daysAgo(30) });
 
   return { org, user: people.you };

@@ -159,6 +159,51 @@ function onboardingOf(orgId: string, kind: 'hire' | 'member', id: string) {
   };
 }
 
+/**
+ * «۹۰ روز اول» for the person being reviewed.
+ *
+ * A new hire's promise is in the role document of the opening they were hired
+ * for — the same sentence they read before applying. Reading it back into the
+ * review is the whole point of writing it: otherwise «۹۰ روز اول» is a promise
+ * made once and never looked at again. It is shown as context, not checked.
+ *
+ * A member was not hired through this workspace, so they have no role document
+ * to point at; their opening is not guessed from a job title.
+ */
+/** Exported for the tests: the rule «a member has no role document, and we do not guess one». */
+export function rolePromiseOf(orgId: string, kind: 'hire' | 'member', id: string) {
+  if (kind !== 'hire') return null;
+  const plan = db.onboardingFor(orgId, id);
+  const jobId = plan?.jobId || db.getResume(orgId, id)?.jobId || null;
+  if (!jobId) return null;
+  const job = db.getJob(orgId, jobId);
+  const doc = job?.roleDoc;
+  if (!job || !doc) return null;
+  const success90 = String(doc.success90 || '').trim();
+  const reportsTo = String(doc.reportsTo || '').trim();
+  if (!success90 && !reportsTo) return null;
+  const versions = doc.versions || [];
+  return {
+    jobId: job.id,
+    jobTitle: job.roleTitle,
+    success90,
+    reportsTo,
+    versionN: versions.length ? versions[versions.length - 1].n : null,
+  };
+}
+
+/**
+ * Whole days between a start date and «now» (default), never negative: a start
+ * date in the future is «not started», not a negative history.
+ */
+export function daysBetween(fromISO: string | null | undefined, toISO: string = new Date().toISOString()): number | null {
+  if (!fromISO) return null;
+  const from = new Date(fromISO).getTime();
+  const to = new Date(toISO).getTime();
+  if (Number.isNaN(from) || Number.isNaN(to)) return null;
+  return Math.max(0, Math.floor((to - from) / DAY));
+}
+
 export function sheetView(row: db.ReviewAnswerRow, reader: { id: string; role: string }): ReviewSheet {
   const cycle = db.getReviewCycle(row.orgId, row.cycleId);
   const template = cycle ? db.getReviewTemplate(row.orgId, cycle.templateId) : null;
@@ -197,6 +242,8 @@ export function sheetView(row: db.ReviewAnswerRow, reader: { id: string; role: s
       training: completedOf(row.orgId, row.subjectKind, row.subjectId),
       onboarding: onboard ? { done: onboard.done, total: onboard.total, startDateJalali: onboard.startDateJalali } : null,
       tenureMonths,
+      roleDoc: rolePromiseOf(row.orgId, row.subjectKind, row.subjectId),
+      daysSinceStart: daysBetween(onboard?.startISO),
     },
     canEdit: cycleOpen && isReviewer && row.status === 'draft',
     canAcknowledge: cycleOpen && isSubject && row.status === 'submitted',
