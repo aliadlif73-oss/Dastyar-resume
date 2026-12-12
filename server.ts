@@ -9,7 +9,7 @@ import dotenv from 'dotenv';
 import * as db from './server/db';
 import { initAppSecret } from './server/secret';
 import { storage } from './server/storage';
-import { maintenanceGate, requireAuth } from './server/auth';
+import { blockedBySupport, maintenanceGate, requireAuth } from './server/auth';
 import { initPlatform, sharedEmailSecrets, sharedSmsSecrets, systemSettings } from './server/platform';
 import { adminRoutes } from './server/routes/admin';
 import { aiStatus, flushAiState } from './server/ai/provider';
@@ -153,6 +153,9 @@ async function startServer() {
 
   // ---------------- Authenticated API ----------------
   app.use('/api', requireAuth);
+  // «ورود پشتیبانی» is read-only on the server too: a platform admin's support
+  // session may look at what is broken, never act in the customer's name.
+  app.use('/api', (req, res, next) => (blockedBySupport(req, res) ? undefined : next()));
   app.use('/api/admin', adminRoutes()); // platform admins — also during maintenance
   app.use('/api', maintenanceGate);
   app.use('/api', orgRoutes());

@@ -259,6 +259,11 @@ export interface RequestOptions {
   anonymous?: boolean;
   /** Binary upload (backup restore) instead of a JSON body. */
   rawBody?: Blob;
+  /**
+   * A write that is safe from a read-only «نشست پشتیبانی» — it changes only the
+   * reader's own view (marking the feed as read). Everything else stays read-only.
+   */
+  allowInSupport?: boolean;
 }
 
 async function request<T>(method: string, url: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
@@ -299,6 +304,10 @@ async function request<T>(method: string, url: string, body?: unknown, opts: Req
   if (!res.ok) {
     // Only a rejection of the *current* session signs the tab out: a late 401
     // for a token that a fresh login has since replaced must not wipe it.
+    // A read-only support session gets one plain sentence, not a scary sign-out.
+    if (res.status === 403 && (data as any)?.code === 'SUPPORT_READ_ONLY' && !opts.allowInSupport) {
+      throw new ApiError((data as any)?.error || 'نشست پشتیبانی فقط برای بررسی است.', res.status, data);
+    }
     if (res.status === 401 && token && token === getToken()) {
       window.dispatchEvent(
         new CustomEvent(UNAUTHORIZED_EVENT, { detail: { code: (data as any)?.code ?? null, message: (data as any)?.error ?? null } })
@@ -1195,7 +1204,9 @@ export const api = {
     setCostAssumption: (b: Partial<CostAssumption>) => put<{ assumption: CostAssumption }>('/api/costs/assumption', b),
     search: (q: string, opts?: RequestOptions) => get<SearchResults>(`/api/search?q=${encodeURIComponent(q)}`, opts),
     activity: (limit = 30) => get<ActivityFeed>(`/api/activity?limit=${limit}`),
-    markSeen: () => post<{ unread: number }>('/api/activity/seen'),
+    // «خوانده‌شده» is about the reader, so it stays allowed for a read-only
+    // support session (see SUPPORT_WRITES on the server).
+    markSeen: () => post<{ unread: number }>('/api/activity/seen', undefined, { allowInSupport: true }),
   },
 };
 
