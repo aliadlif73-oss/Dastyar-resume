@@ -13,7 +13,7 @@ import express from 'express';
 import * as db from '../db';
 import { actorOf, ctxOf, requireRole } from '../auth';
 import { blindOn, blockedByBlind, knownNames, maskText } from '../blind';
-import { blockedByJob, visibleJobIds } from '../job-access';
+import { blockedByJob, blockedByJobId, visibleJobIds } from '../job-access';
 import { clearTurn, saveTurn, turnStatus } from '../turn';
 import { h, str } from './util';
 import { evaluateResume } from '../ai/screening';
@@ -683,6 +683,10 @@ export function integrationRoutes(): express.Router {
       const unknown = interviewerIds.filter((id) => !members.some((m) => m.id === id));
       if (unknown.length) return res.status(400).json({ error: 'یکی از مصاحبه‌گرها در این فضای کاری نیست.', field: 'interviewerIds' });
       const candidateEmail = str(req.query.candidateEmail, 200) || null;
+      // «کدام آگهی» — a member who cannot open an opening must not learn from its
+      // busy rows that a candidate is being interviewed for it.
+      const jobFilter = str(req.query.jobId, 80);
+      if (jobFilter && blockedByJobId(req, res, jobFilter)) return;
       // Only scheduled interviews on that day can collide; cancelled ones are free.
       const dayStart = tehranInstant(dateJalali, '00:00');
       const dayEnd = tehranInstant(dateJalali, '23:59');
@@ -738,6 +742,8 @@ export function integrationRoutes(): express.Router {
       const { org } = ctxOf(req);
       const row = db.getInterview(org.id, req.params.id);
       if (!row) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+      // The time, the panel and the candidate's name are all in this row.
+      if (blockedByJobId(req, res, row.jobId)) return;
       let calendarError: string | null = null;
       const secrets = db.getOrgSecrets(org.id);
       if (row.calendarEventId && secrets.calendar?.refreshTokenEnc) {
@@ -762,6 +768,7 @@ export function integrationRoutes(): express.Router {
       const { org } = ctxOf(req);
       const row = db.getInterview(org.id, req.params.id);
       if (!row) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+      if (blockedByJobId(req, res, row.jobId)) return;
       const secrets = db.getOrgSecrets(org.id);
       const organizer = {
         name: secrets.email?.fromName || org.name,

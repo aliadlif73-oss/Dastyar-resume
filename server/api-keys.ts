@@ -17,6 +17,7 @@ import crypto from 'crypto';
 import type express from 'express';
 import type { ApiScope } from '../src/types/developer';
 import * as db from './db';
+import type { Viewer } from './job-access';
 import { hashToken } from './auth';
 import { formatJalaliDate } from '../src/utils/jalali';
 import { tehranJalaliOf } from './tehran-time';
@@ -140,6 +141,8 @@ function withinRateLimit(keyId: string): boolean {
 export interface ApiContext {
   key: db.ApiKeyRow;
   org: db.OrgRecord;
+  /** Who the key acts as for per-opening access: never a member. */
+  viewer: Viewer;
 }
 
 declare global {
@@ -193,7 +196,13 @@ export function requireApiKey(minScope: ApiScope = 'read') {
     // Counted on every call: the settings page must show real usage, and the
     // snapshot write itself is debounced by the store.
     db.touchApiKey(row.id, new Date().toISOString());
-    req.api = { key: row, org };
+    // An API key is a writer, not a person: it reads and decides across the whole
+    // workspace, exactly like the admin who minted it. «دسترسی به هر آگهی» narrows
+    // what a *member* may open, so the key must never be treated as a member —
+    // otherwise a filtered list would quietly show it less than the key promises.
+    const creator = row.createdById ? db.getUser(row.createdById) : null;
+    const viewer: Viewer = { id: row.createdById || `apikey:${row.id}`, role: creator?.role === 'owner' ? 'owner' : 'admin' };
+    req.api = { key: row, org, viewer };
     next();
   };
 }

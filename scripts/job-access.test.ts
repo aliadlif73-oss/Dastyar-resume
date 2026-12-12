@@ -283,6 +283,26 @@ async function main() {
     assert(widened.json.access.allowedUserIds.length === 0, 'the old list is cleared, not kept in the dark');
     assert((await call('GET', `/api/jobs/${secret.id}`, M2)).status === 200, 'the member sees it again');
 
+    // ------------------------------------------------------------- the API key ----
+    // A key is minted by the admin and speaks for the workspace, so it must keep
+    // reading every opening — narrowing what a *member* may open must never
+    // quietly turn the API into a filtered view. (Check the plumbing against a
+    // restricted opening: the key still sees it, and a member still does not.)
+    await call('PUT', `/api/jobs/${secret.id}/access`, A, { accessMode: 'restricted', allowedUserIds: [m1Id] });
+    const apiKey = (await call('POST', '/api/developer/keys', A, { name: 'سامانهٔ خارجی', scopes: ['read'] })).json.key as string;
+    const v1 = async (url: string) => {
+      const res = await fetch(BASE + url, { headers: { Authorization: `Bearer ${apiKey}` } });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+    const keyJobs = await v1('/api/v1/jobs');
+    assert(keyJobs.status === 200 && keyJobs.json.items.some((j: any) => j.id === secret.id), 'an API key still reads a restricted opening', String(keyJobs.status));
+    const keyCandidates = await v1(`/api/v1/candidates?jobId=${secret.id}`);
+    assert(keyCandidates.json.total === 1, 'and its candidate', String(keyCandidates.json.total));
+    assert((await v1(`/api/v1/candidates/${candidate.id}`)).status === 200, 'and one candidate by id');
+    assert((await v1(`/api/v1/jobs/${secret.id}`)).status === 200, 'and one opening by id');
+    const memberJobsAfterKey = await call('GET', '/api/jobs', M2);
+    assert(!memberJobsAfterKey.json.items.some((j: any) => j.id === secret.id), 'while the member still cannot');
+
     // ------------------------------------------------------------ persistence ----
     await call('PUT', `/api/jobs/${secret.id}/access`, A, { accessMode: 'restricted', allowedUserIds: [m1Id] });
     await new Promise((r) => setTimeout(r, 400));
