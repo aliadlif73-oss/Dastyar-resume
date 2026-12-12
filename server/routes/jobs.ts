@@ -16,27 +16,10 @@ import { accessPayload, blockedByJob, canSeeJob, visibleJobIds, visibleJobs } fr
 import type { JobAccessMode } from '../../src/types/screening';
 import { RequisitionError, attachJob, checkAttachable, detachJob, jobRequisitionPayload } from '../requisitions';
 import { QuestionError, bankOf, readQuestionInput, seedFromKit } from '../stage-questions';
+import { readRoleDoc } from '../role-doc';
 
 const EMPLOYMENT: EmploymentType[] = ['full-time', 'part-time', 'contract', 'remote', 'hybrid', 'internship'];
 const STATUS_LABEL: Record<JobStatus, string> = { open: 'باز', paused: 'متوقف', closed: 'بسته‌شده' };
-
-/**
- * «سند شغلی» — the editable document, bounded and attributed. An empty field
- * clears that line instead of keeping a stale sentence nobody meant to keep.
- */
-function readRoleDoc(raw: unknown, actor: { id: string; name: string }): RoleDoc {
-  const d = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const teamRaw = Number(d.teamSize);
-  return {
-    responsibilities: str(d.responsibilities, 4000),
-    requirements: str(d.requirements, 4000),
-    success90: str(d.success90, 2000),
-    reportsTo: str(d.reportsTo, 120),
-    teamSize: Number.isFinite(teamRaw) && teamRaw > 0 ? Math.min(500, Math.round(teamRaw)) : null,
-    updatedAtISO: new Date().toISOString(),
-    updatedByName: actor.name,
-  };
-}
 
 function questionFail(res: express.Response, err: unknown): void {
   if (err instanceof QuestionError) {
@@ -341,7 +324,8 @@ export function jobRoutes(): express.Router {
       // «نسخهٔ انگلیسی»: empty clears it, so the portal falls back honestly.
       ...(req.body?.titleEn !== undefined ? { titleEn: str(req.body.titleEn, 160) } : {}),
       ...(req.body?.descriptionEn !== undefined ? { descriptionEn: str(req.body.descriptionEn, 4000) } : {}),
-      ...(req.body?.roleDoc !== undefined ? { roleDoc: readRoleDoc(req.body.roleDoc, actorOf(req)) } : {}),
+      // Versioned: the previous document is the history the new one appends to.
+      ...(req.body?.roleDoc !== undefined ? { roleDoc: readRoleDoc(req.body.roleDoc, actorOf(req), job.roleDoc) } : {}),
     });
     if (updated && status && status !== prevStatus) {
       db.logActivity(org.id, actorOf(req), 'job.status', `وضعیت «${updated.roleTitle}» را به «${STATUS_LABEL[status]}» تغییر داد`, { jobId: job.id });

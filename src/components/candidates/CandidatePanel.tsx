@@ -596,6 +596,11 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
             )}
           </div>
         )}
+        {record.roleDocVersionAtApply ? (
+          <p className="mt-3 text-[11.5px] text-ink-3 leading-relaxed">
+            این کارجو نسخهٔ {toPersianDigits(record.roleDocVersionAtApply)} سند شغلی را هنگام درخواست دیده است؛ متن همان نسخه در تب «سند شغلی» همان آگهی می‌ماند.
+          </p>
+        ) : null}
         <div className="flex items-center gap-2 mt-4">
           <Button
             size="sm"

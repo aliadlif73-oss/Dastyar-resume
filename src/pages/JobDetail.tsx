@@ -40,6 +40,7 @@ import { CriteriaEditor, QuestionsEditor } from '../components/jobs/JobEditors';
 import { UploadDropzone } from '../components/jobs/UploadDropzone';
 import { JobAccessModal } from '../components/jobs/JobAccessModal';
 import { StageQuestionsPanel } from '../components/jobs/StageQuestions';
+
 import { PublicationCard } from '../components/jobs/PublicationCard';
 import { RequisitionPanel } from '../components/jobs/RequisitionPanel';
 import {
@@ -80,7 +81,7 @@ import { candidateName, faDate, faNumber, toPersianDigits } from '../lib/format'
 import { navigate, setQuery, useLocation } from '../lib/router';
 import { useAsync, useDebounced, useMediaQuery } from '../lib/useAsync';
 import { useTitle } from '../lib/useTitle';
-import type { DecisionFilter, DecisionStatus, Job, JobAccessPayload, MatchFilter, NoveltyFilter, ResumeListItem, ResumeSort, RoleDoc } from '../types/screening';
+import { ROLE_DOC_VERSION_CAP, type DecisionFilter, type DecisionStatus, type Job, type JobAccessPayload, type MatchFilter, type NoveltyFilter, type ResumeListItem, type ResumeSort, type RoleDoc } from '../types/screening';
 
 type JobTab = 'candidates' | 'board' | 'interviews' | 'roledoc' | 'questions' | 'requisition' | 'criteria' | 'publish';
 
@@ -249,6 +250,7 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
 
   const filled = [form.responsibilities, form.requirements, form.success90, form.reportsTo].filter((v) => v.trim()).length;
   const completeness = Math.round((filled / 4) * 100);
+  const versions = form.versions || [];
 
   return (
     <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-5">
@@ -376,6 +378,34 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
               </li>
             ))}
           </ul>
+        </Card>
+        <Card>
+          <p className="text-[12px] font-semibold text-ink-2 mb-2">نسخه‌های منتشرشده</p>
+          {versions.length === 0 ? (
+            <p className="text-[11.5px] text-ink-4 leading-relaxed">
+              هنوز نسخه‌ای ثبت نشده است. با اولین ذخیره، شمارهٔ ۱ ساخته می‌شود و از آن به بعد هر تغییر معنادار یک نسخهٔ تازه می‌سازد.
+            </p>
+          ) : (
+            <>
+              <ol className="flex flex-col gap-1.5 text-[11.5px]">
+                {versions.map((v, i) => (
+                  <li key={v.n} className="flex items-start justify-between gap-2">
+                    <span className="text-ink-2">
+                      نسخهٔ {toPersianDigits(v.n)}
+                      {i === versions.length - 1 && <span className="text-brand-stronger"> · اکنون</span>}
+                    </span>
+                    <span className="text-ink-4 text-left">
+                      {faDate(v.atISO)}
+                      {v.byName ? ` · ${v.byName}` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              <p className="text-[11px] text-ink-4 mt-2 leading-relaxed">
+                تغییر متن، نسخهٔ تازه می‌سازد؛ ذخیرهٔ بی‌تغییر نسخه نمی‌سازد. آخرین {toPersianDigits(ROLE_DOC_VERSION_CAP)} نسخه نگه داشته می‌شود.
+              </p>
+            </>
+          )}
         </Card>
         <Callout tone="info">
           سند شغلی جای «معیارهای ارزیابی» را نمی‌گیرد: معیارها قاعدهٔ غربال‌اند، این سند قرارِ انسانی. یکی را با دیگری قاطی نکنید.

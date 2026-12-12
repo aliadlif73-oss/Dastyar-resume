@@ -222,6 +222,27 @@ export interface RoleDoc {
   /** When it was last edited, so «who changed the role» has an answer. */
   updatedAtISO: string | null;
   updatedByName: string | null;
+  /**
+   * Every published version, oldest first. Appended (never rewritten) each time
+   * the four human fields change — so «which role document was the candidate
+   * looking at when they applied» has an answer, and a rewrite cannot erase it.
+   */
+  versions?: RoleDocVersion[];
+}
+
+/** How many versions are kept; older ones fall off the front. Shown in the UI. */
+export const ROLE_DOC_VERSION_CAP = 30;
+
+export interface RoleDocVersion {
+  /** 1-based and increasing; the newest version is `versions.length`. */
+  n: number;
+  atISO: string;
+  byName: string | null;
+  responsibilities: string;
+  requirements: string;
+  success90: string;
+  reportsTo: string;
+  teamSize: number | null;
 }
 
 export interface Job {
@@ -339,6 +360,12 @@ export interface ResumeRecord {
   filePath: string | null;
   fileSize: number | null;
   extractedText: string;
+  /**
+   * «سند شغلی در لحظهٔ درخواست» — the version number the candidate could read
+   * when they applied. Stored as a number, not a copy: the text lives once on the
+   * job, and `roleDoc.versions` still holds that version if it was replaced.
+   */
+  roleDocVersionAtApply?: number | null;
   /** Present when the candidate was added from a sourcing search. */
   source?: ResumeSource | null;
   unjudgeableReason: string | null;

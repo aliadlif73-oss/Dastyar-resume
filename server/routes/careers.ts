@@ -576,6 +576,11 @@ export function careerPublicRoutes() {
       // member; `withoutEeo` strips it from every candidate payload.
       if (eeoConfigOf(org).enabled) record.eeo = readEeoInput(req.body?.eeo);
 
+      // «کدام نسخهٔ سند شغلی» — the number the candidate could have read at the
+      // moment of applying. Stored as a number; the text stays on the job.
+      const docVersions = job.roleDoc?.versions || [];
+      record.roleDocVersionAtApply = docVersions.length ? docVersions[docVersions.length - 1].n : null;
+
       // Statement from the form — authoritative for how to reach the person.
       record.candidateName = name;
       record.contact = { email: email || null, phone: phone || null, city: city || null };

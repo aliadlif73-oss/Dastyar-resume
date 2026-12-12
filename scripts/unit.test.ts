@@ -26,6 +26,8 @@ import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
 import { publicProfileOf, readinessOf } from '../server/org-profile';
 import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
 import { parseClock, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../server/free-slots';
+import { readRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
+import { ROLE_DOC_VERSION_CAP, type RoleDoc } from '../src/types/screening';
 
 let failures = 0;
 function assert(cond: boolean, label: string, extra = '') {
@@ -802,6 +804,40 @@ const u: JobUnderstanding = {
   const empty = suggestSlots(base, []);
   assert(empty.every((s) => s.busyInterviewerIds.length === 0), 'slots: with nothing booked, every slot is free');
   assert(suggestSlots({ ...base, dateJalali: 'nope' }, busy).length === 0, 'slots: an unreadable date offers nothing rather than guessing');
+}
+
+
+// ---- «سند شغلی»: نسخه فقط با تغییر واقعی، و نسخهٔ زمان درخواست ----
+{
+  const actor = { id: 'u1', name: 'مدیر' };
+  const empty = { responsibilities: '', requirements: '', success90: '', reportsTo: '', teamSize: null };
+  const v1 = readRoleDoc({ ...empty, responsibilities: 'مدیریت تیم' }, actor, null, '2026-01-01T00:00:00.000Z');
+  assert(v1.versions?.length === 1 && v1.versions[0].n === 1, 'role doc: the first save creates version 1');
+  assert(v1.versions![0].responsibilities === 'مدیریت تیم', 'role doc: the version keeps the text as written');
+
+  const same = readRoleDoc({ ...empty, responsibilities: 'مدیریت تیم' }, { id: 'u2', name: 'همکار' }, v1, '2026-01-02T00:00:00.000Z');
+  assert(same.versions?.length === 1, 'role doc: saving identical text does not invent a version');
+  assert(same.updatedByName === 'همکار', 'role doc: attribution still moves to the last editor');
+
+  const v2 = readRoleDoc({ ...empty, responsibilities: 'مدیریت تیم', success90: 'تحویل نسخهٔ اول' }, actor, same, '2026-01-03T00:00:00.000Z');
+  assert(v2.versions?.length === 2 && v2.versions[1].n === 2, 'role doc: a real change appends version 2');
+  assert(v2.versions![0].responsibilities === 'مدیریت تیم' && v2.versions![0].success90 === '', 'role doc: the old version is not rewritten');
+
+  // «کارجو این را چه زمانی دید» — the version in force at an instant.
+  const atApply = versionAt(v2, '2026-01-02T12:00:00.000Z');
+  assert(atApply?.n === 1 && atApply.responsibilities === 'مدیریت تیم', 'role doc: an application two days ago points at version 1', String(atApply?.n));
+  assert(versionAt(v2, '2026-02-01T00:00:00.000Z')?.n === 2, 'role doc: later applications point at version 2');
+  assert(versionAt(null, '2026-02-01T00:00:00.000Z') === null, 'role doc: no document, no version');
+
+  // The cap holds, and it is the oldest that fall off.
+  let doc = v1;
+  for (let i = 0; i < 45; i++) {
+    doc = readRoleDoc({ ...empty, responsibilities: `متن ${i}` }, actor, doc, `2026-02-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`);
+  }
+  assert(doc.versions!.length === ROLE_DOC_VERSION_CAP, 'role doc: history is capped', String(doc.versions!.length));
+  assert(doc.versions![doc.versions!.length - 1].responsibilities === 'متن 44', 'role doc: the newest version survives the cap');
+  const blank: RoleDoc = { ...empty, updatedAtISO: null, updatedByName: null };
+  assert(roleDocEmpty(blank) && !roleDocEmpty(v2), 'role doc: «empty» means nothing a candidate could read');
 }
 
 // ---- «·» never touches a number on screen ----
