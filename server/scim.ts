@@ -311,6 +311,18 @@ export function applyScimPatch(user: db.UserRecord, org: db.OrgRecord, body: any
     if (next.role && next.role !== 'owner') throw new ScimError(403, 'نقش مالک فضای کاری از طریق SCIM قابل تغییر نیست.', 'mutability');
     if (next.disabled) throw new ScimError(403, 'حساب مالک فضای کاری از طریق SCIM غیرفعال نمی‌شود.', 'mutability');
   }
+  // Taking admin away is the same power as handing it out, seen from the other
+  // side: a token issued by an admin (which may not name admins) must not be able
+  // to demote or switch off another admin either. Otherwise the directory could
+  // quietly empty the workspace of its managers.
+  if (user.role === 'admin' && !canManageAdmins) {
+    if (next.role && next.role !== 'admin') {
+      throw new ScimError(403, 'این توکن اجازهٔ تغییر نقش یک مدیر را ندارد؛ توکن را مالک فضای کاری صادر کند.', 'mutability');
+    }
+    if (next.disabled === true) {
+      throw new ScimError(403, 'این توکن اجازهٔ غیرفعال‌کردن یک مدیر را ندارد؛ توکن را مالک فضای کاری صادر کند.', 'mutability');
+    }
+  }
   const updated = db.updateUser(user.id, {
     ...(next.name ? { name: next.name } : {}),
     ...(next.title !== undefined ? { title: next.title } : {}),

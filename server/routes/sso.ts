@@ -233,6 +233,17 @@ export function ssoRoutes(): express.Router {
       const clientSecret = typeof req.body?.clientSecret === 'string' ? req.body.clientSecret.trim().slice(0, 500) : '';
       const domains = normalizeDomains(req.body?.domains);
       const autoJoin = req.body?.autoJoin !== false;
+      // The role an unknown person gets on first sign-in is a workspace-wide
+      // grant: whoever the IdP authenticates would become an admin, with every
+      // opening and every setting. Only the owner may make that choice; an admin
+      // may still choose «عضو تیم».
+      if (req.body?.defaultRole === 'admin' && user.role !== 'owner') {
+        return res.status(403).json({
+          error: 'تعیین «مدیر» برای ورود خودکار فقط با مالک فضای کاری است؛ نقش پیش‌فرض را «عضو تیم» بگذارید.',
+          field: 'defaultRole',
+          code: 'OWNER_REQUIRED',
+        });
+      }
       const defaultRole = req.body?.defaultRole === 'admin' ? 'admin' : 'member';
       const requireSso = Boolean(req.body?.requireSso);
 
