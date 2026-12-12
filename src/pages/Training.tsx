@@ -27,7 +27,7 @@ import {
   toast,
 } from '../components/ui';
 import { api, ApiError } from '../lib/api';
-import { useCan } from '../lib/auth';
+import { useAuth, useCan } from '../lib/auth';
 import { toPersianDigits } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
 import { useTitle } from '../lib/useTitle';
@@ -52,6 +52,8 @@ const TONE: Record<TrainingAssignmentStatus, 'brand' | 'warning' | 'neutral' | '
 export default function Training() {
   useTitle('آموزش و توسعه');
   const canAdmin = useCan('admin');
+  const auth = useAuth();
+  const myId = auth.user?.id || '';
   const overview = useAsync(() => api.training.overview(), []);
   const [tab, setTab] = useState<'courses' | 'people' | 'mine'>('courses');
   const [courseOpen, setCourseOpen] = useState(false);
@@ -83,15 +85,17 @@ export default function Training() {
         title="آموزش و توسعه"
         subtitle="دوره‌ها، کسانی که باید بگذرانند، و سابقهٔ واقعی — همان چیزی که بعد از استخدام اتفاق می‌افتد."
         actions={
-          <Button
-            icon={Plus}
-            onClick={() => {
-              setEditing(null);
-              setCourseOpen(true);
-            }}
-          >
-            دورهٔ تازه
-          </Button>
+          canAdmin ? (
+            <Button
+              icon={Plus}
+              onClick={() => {
+                setEditing(null);
+                setCourseOpen(true);
+              }}
+            >
+              دورهٔ تازه
+            </Button>
+          ) : undefined
         }
       />
 
@@ -135,15 +139,17 @@ export default function Training() {
                 title="هنوز دوره‌ای ثبت نشده است"
                 description="این کاتالوگ فقط چیزی را دارد که خودتان بنویسید؛ کتابخانهٔ آماده‌ای وجود ندارد. اولین دوره را با عنوان، مدت و نتیجه‌ای که انتظار دارید بسازید."
                 action={
-                  <Button
-                    icon={Plus}
-                    onClick={() => {
-                      setEditing(null);
-                      setCourseOpen(true);
-                    }}
-                  >
-                    دورهٔ تازه
-                  </Button>
+                  canAdmin ? (
+                    <Button
+                      icon={Plus}
+                      onClick={() => {
+                        setEditing(null);
+                        setCourseOpen(true);
+                      }}
+                    >
+                      دورهٔ تازه
+                    </Button>
+                  ) : undefined
                 }
               />
             </Card>
@@ -186,29 +192,29 @@ export default function Training() {
                     <div className="h-full bg-brand" style={{ width: `${Math.max(2, course.progress)}%` }} />
                   </div>
 
-                  <div className="flex flex-wrap gap-1.5 mt-3">
-                    <Button size="sm" icon={UserPlus} onClick={() => setAssignFor(course)}>
-                      ثبت‌نام افراد
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        setEditing(course);
-                        setCourseOpen(true);
-                      }}
-                    >
-                      ویرایش
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => void api.training.archive(course.id, !course.archived).then(() => overview.reload())}>
-                      {course.archived ? 'از بایگانی' : 'بایگانی'}
-                    </Button>
-                    {canAdmin && (
+                  {canAdmin ? (
+                    <div className="flex flex-wrap gap-1.5 mt-3">
+                      <Button size="sm" icon={UserPlus} onClick={() => setAssignFor(course)}>
+                        ثبت‌نام افراد
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setEditing(course);
+                          setCourseOpen(true);
+                        }}
+                      >
+                        ویرایش
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => void api.training.archive(course.id, !course.archived).then(() => overview.reload())}>
+                        {course.archived ? 'از بایگانی' : 'بایگانی'}
+                      </Button>
                       <Button size="sm" variant="ghost" className="text-low-ink" icon={Trash2} onClick={() => setToDelete(course)} aria-label="حذف دوره">
                         حذف
                       </Button>
-                    )}
-                  </div>
+                    </div>
+                  ) : null}
                 </Card>
               ))}
             </div>
@@ -255,13 +261,19 @@ export default function Training() {
                       </td>
                       <td className="py-1.5">
                         <div className="flex items-center gap-1">
-                          <Select
-                            compact
-                            aria-label="وضعیت"
-                            value={a.status}
-                            onChange={(e) => void setStatus(a.id, e.target.value as TrainingAssignmentStatus)}
-                            options={(Object.keys(TRAINING_STATUS_LABEL) as TrainingAssignmentStatus[]).map((s) => ({ value: s, label: TRAINING_STATUS_LABEL[s] }))}
-                          />
+                          {/* A member may only move their own row; showing them a
+                              control that answers 403 is worse than showing none. */}
+                          {canAdmin || (a.personKind === 'member' && a.personId === myId) ? (
+                            <Select
+                              compact
+                              aria-label="وضعیت"
+                              value={a.status}
+                              onChange={(e) => void setStatus(a.id, e.target.value as TrainingAssignmentStatus)}
+                              options={(Object.keys(TRAINING_STATUS_LABEL) as TrainingAssignmentStatus[]).map((s) => ({ value: s, label: TRAINING_STATUS_LABEL[s] }))}
+                            />
+                          ) : (
+                            <Chip tone={TONE[a.status]}>{TRAINING_STATUS_LABEL[a.status]}</Chip>
+                          )}
                           {canAdmin && a.status !== 'completed' && (
                             <Button size="sm" variant="ghost" className="text-low-ink" onClick={() => void api.training.removeAssignment(a.id).then(() => overview.reload())} aria-label="حذف ثبت‌نام">
                               <Trash2 className="w-3.5 h-3.5" />
