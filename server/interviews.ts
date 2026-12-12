@@ -7,6 +7,7 @@
  * sends the invitation (with an .ics) whenever Google could not.
  */
 import * as db from './db';
+import { canSeeJob, canSeeResume, type Viewer } from './job-access';
 import type { OrgPublic, UserPublic } from '../src/types/app';
 import { friendlySmtpError, isEmailConfigured, sendMail } from './mailer';
 import { buildInviteIcs, CalendarError, accessTokenFor, createEvent } from './gcal';
@@ -49,6 +50,8 @@ export async function bookInterview(input: {
   org: OrgPublic;
   user: UserPublic | { id: string; name: string };
   body: any;
+  /** The signed-in person, when there is one: a scheduling-link booking passes null. */
+  viewer?: Viewer;
 }): Promise<BookInterviewResult> {
   const { org, user } = input;
   const body = input.body || {};
@@ -67,6 +70,17 @@ export async function bookInterview(input: {
   const durationMin = Math.min(480, Math.max(15, Number(body?.durationMin) || 45));
   if (new Date(startsAtISO).getTime() < Date.now() - 60_000) {
     throw new InterviewInputError('زمان جلسه در گذشته است؛ یک زمان آینده انتخاب کنید.', 400);
+  }
+
+  // Narrowing an opening narrows the meetings in it: booking, moving or canceling
+  // one is an act on that opening. The actor is `null` for the candidate-facing
+  // scheduling link, which is authorized by its token instead.
+  const actorViewer = input.viewer;
+  if (actorViewer && !canSeeJob(actorViewer, job)) {
+    throw new InterviewInputError('این فرصت شغلی برای شما به اشتراک گذاشته نشده است.', 403);
+  }
+  if (actorViewer && rec && !canSeeResume(actorViewer, rec)) {
+    throw new InterviewInputError('این فرصت شغلی برای شما به اشتراک گذاشته نشده است.', 403);
   }
 
   const interviewerIds: string[] = Array.isArray(body?.interviewerIds)

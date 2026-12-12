@@ -26,6 +26,8 @@ import { normalizeAutomationSettings, renderTemplate } from './automation-settin
 import { EMAIL_HOURLY_LIMIT, noteEmailSend, withinEmailLimit } from './email-rate';
 import { isEmailConfigured, friendlySmtpError, sendMail } from './mailer';
 import { bookInterview } from './interviews';
+import type { Viewer } from './job-access';
+import type { Role } from '../src/types/app';
 import { calendarStatus } from './gcal';
 import { formatJalaliDate, toPersianDigits } from '../src/utils/jalali';
 import { jalaliAndTehranTime, tehranIsoFromJalali, tehranJalaliOf } from './tehran-time';
@@ -257,6 +259,15 @@ export async function runAutomation(
   return result;
 }
 
+/**
+ * Who is asking. The scheduler in the browser passes a real role; a rule that
+ * fired by itself is the workspace acting, which is what an admin could do.
+ */
+function viewerOf(user: { id: string; role?: string }, auto: boolean | undefined): Viewer {
+  if (auto || !user.role) return { id: user.id, role: 'admin' };
+  return { id: user.id, role: user.role as Role };
+}
+
 export interface ApproveOptions {
   subject?: string;
   body?: string;
@@ -274,7 +285,7 @@ export interface ApproveOptions {
  */
 export async function approveAction(
   org: OrgPublic,
-  user: { id: string; name: string },
+  user: { id: string; name: string; role?: string },
   action: db.AutomationActionRow,
   opts: ApproveOptions = {}
 ): Promise<db.AutomationActionRow> {
@@ -295,6 +306,9 @@ export async function approveAction(
       const booked = await bookInterview({
         org,
         user,
+        // A person books as themselves; a workspace rule that ran on its own has
+        // no opening-level restriction to be measured against.
+        viewer: viewerOf(user, opts.auto),
         body: {
           jobId: action.jobId,
           resumeId: action.resumeId,

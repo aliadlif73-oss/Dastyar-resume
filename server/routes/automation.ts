@@ -151,7 +151,7 @@ export function automationRoutes() {
         durationMin: Number(req.body?.durationMin) || undefined,
       };
       try {
-        const done = await approveAction(org, { id: user.id, name: user.name }, action, patch);
+        const done = await approveAction(org, { id: user.id, name: user.name, role: user.role }, action, patch);
         res.json({ action: db.withoutOrg(done), ...overview(org.id, { jobId: done.jobId }) });
       } catch (err) {
         return fail(res, err);

@@ -13,7 +13,7 @@ import express from 'express';
 import * as db from '../db';
 import { actorOf, ctxOf, requireRole } from '../auth';
 import { blindOn, blockedByBlind, knownNames, maskText } from '../blind';
-import { blockedByJob, blockedByJobId, visibleJobIds } from '../job-access';
+import { blockedByJob, blockedByJobId, canSeeJob, visibleJobIds } from '../job-access';
 import { clearTurn, saveTurn, turnStatus } from '../turn';
 import { h, str } from './util';
 import { evaluateResume } from '../ai/screening';
@@ -670,7 +670,7 @@ export function integrationRoutes(): express.Router {
   r.get(
     '/interviews/free-slots',
     h(async (req, res) => {
-      const { org } = ctxOf(req);
+      const { org, user } = ctxOf(req);
       const dateJalali = str(req.query.date, 20);
       if (!parseJalali(dateJalali)) return res.status(400).json({ error: 'تاریخ را به شکل ۱۴۰۵/۰۸/۱۲ بفرستید.', field: 'date' });
       const durationMin = Math.min(480, Math.max(15, Number(req.query.durationMin) || 45));
@@ -690,7 +690,16 @@ export function integrationRoutes(): express.Router {
       // Only scheduled interviews on that day can collide; cancelled ones are free.
       const dayStart = tehranInstant(dateJalali, '00:00');
       const dayEnd = tehranInstant(dateJalali, '23:59');
-      const busy = dayStart && dayEnd ? db.listInterviews(org.id).filter((row) => row.status === 'scheduled' && row.startsAtISO >= dayStart && row.startsAtISO <= dayEnd) : [];
+      const viewer = user;
+      const busy =
+        dayStart && dayEnd
+          ? db
+              .listInterviews(org.id)
+              .filter((row) => row.status === 'scheduled' && row.startsAtISO >= dayStart && row.startsAtISO <= dayEnd)
+              // A busy row carries the candidate's name and the meeting's title,
+              // so only the meetings in openings this person may open are shown.
+              .filter((row) => !row.jobId || canSeeJob(viewer, db.getJob(org.id, row.jobId)))
+          : [];
       const slots = suggestSlots(
         {
           dateJalali,
@@ -728,7 +737,7 @@ export function integrationRoutes(): express.Router {
       // The booking itself lives in server/interviews.ts so an approved
       // automation proposal books exactly the same interview.
       try {
-        res.json(await bookInterview({ org, user, body: req.body || {} }));
+        res.json(await bookInterview({ org, user, viewer: user, body: req.body || {} }));
       } catch (err) {
         if (err instanceof InterviewInputError) return res.status(err.status).json({ error: err.message });
         throw err;

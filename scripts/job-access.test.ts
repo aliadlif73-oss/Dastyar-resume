@@ -247,6 +247,24 @@ async function main() {
     assert((await call('GET', `/api/surveys/${surveyId}`, M2)).status === 403, 'nor by its id');
 
     assert((await call('GET', `/api/background/${candidate.id}`, M2)).status === 403, 'nor the background check of a hidden candidate');
+    // Scheduling is where a member does legitimately act, so the lock has to be
+    // exact here: booking into, or looking at, a hidden opening is refused, while
+    // the same member can still book into an opening they were given.
+    const ivDate = '1405/12/01';
+    const bookBody = (jId: string) => ({ jobId: jId, resumeId: candidate.id, title: 'مصاحبهٔ فنی', date: ivDate, time: '10:00', durationMin: 45 });
+    const m2Book = await call('POST', '/api/interviews', M2, bookBody(secret.id));
+    assert(m2Book.status === 403, 'a member cannot book an interview into a hidden opening', String(m2Book.status));
+    const m1Book = await call('POST', '/api/interviews', M1, bookBody(secret.id));
+    assert(m1Book.status === 200, 'the chosen member can', `${m1Book.status} ${m1Book.json?.error || ''}`);
+    const interviewId = m1Book.json.interview?.id as string;
+    assert(
+      (await call('GET', `/api/interviews/free-slots?date=${encodeURIComponent(ivDate)}&jobId=${secret.id}`, M2)).status === 403,
+      'the free-slot finder refuses a hidden opening'
+    );
+    assert((await call('GET', `/api/interviews/${interviewId}/ics`, M2)).status === 403, 'its calendar file is refused');
+    assert((await call('DELETE', `/api/interviews/${interviewId}`, M2)).status === 403, 'and the meeting cannot be cancelled');
+    assert((await call('GET', `/api/interviews/${interviewId}/ics`, M1)).status === 200, 'the chosen member still reads it');
+
     // The two analysis passes that finish an opening also hand back its record.
     assert((await call('POST', `/api/jobs/${secret.id}/calibrate`, M2, { count: 0 })).status === 403, 'nor run the calibration of a hidden opening');
 
