@@ -351,12 +351,21 @@ export function addSubjects(orgId: string, id: string, actor: { id: string; name
         ? db.getUser(subjectId)?.name || ''
         : db.onboardingFor(orgId, subjectId)?.candidateName || db.getResume(orgId, subjectId)?.candidateName || '';
     if (!subjectName) throw new PerformanceError('یکی از افراد انتخاب‌شده در این فضای کاری نیست.', 400, 'UNKNOWN_PERSON');
-    const reviewerKind = (raw as any)?.reviewerKind === 'member' ? 'member' : subjectKind;
-    const reviewerId = String((raw as any)?.reviewerId || (subjectKind === 'member' ? subjectId : actor.id));
+    // The reviewer defaults to the person doing the adding — the manager. It
+    // used to default to the subject for members, which made every small
+    // workspace fail with «نمی‌تواند ارزیاب خودش باشد».
+    const reviewerKind = (raw as any)?.reviewerKind === 'hire' ? 'hire' : 'member';
+    const reviewerId = String((raw as any)?.reviewerId || actor.id);
     const reviewerName = reviewerKind === 'member' ? db.getUser(reviewerId)?.name || '' : db.onboardingFor(orgId, reviewerId)?.candidateName || '';
     if (!reviewerName) throw new PerformanceError('ارزیاب انتخاب‌شده در این فضای کاری نیست.', 400, 'UNKNOWN_REVIEWER');
     if (reviewerKind === subjectKind && reviewerId === subjectId) {
-      throw new PerformanceError(`«${subjectName}» نمی‌تواند ارزیاب خودش باشد؛ ارزیاب را انتخاب کنید.`, 400, 'SELF_REVIEW');
+      throw new PerformanceError(
+        reviewerId === actor.id
+          ? 'شما نمی‌توانید ارزیاب خودتان باشید؛ یکی از همکاران را به‌عنوان ارزیاب انتخاب کنید.'
+          : `«${subjectName}» نمی‌تواند ارزیاب خودش باشد؛ ارزیاب را انتخاب کنید.`,
+        400,
+        'SELF_REVIEW'
+      );
     }
     if (existing.some((a) => a.subjectKind === subjectKind && a.subjectId === subjectId)) continue;
     const row: db.ReviewAnswerRow = {

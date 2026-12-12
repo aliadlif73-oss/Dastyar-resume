@@ -690,11 +690,11 @@ function PeopleModal({
       <div className="flex flex-col gap-3">
         <Select
           label="ارزیاب (برای همهٔ افراد انتخاب‌شده)"
-          hint="اگر خالی بماند، هر استخدام‌شده را منابع انسانی ارزیابی می‌کند. کسی نمی‌تواند ارزیاب خودش باشد."
+          hint="اگر خالی بماند، خودتان ارزیاب هستید. کسی نمی‌تواند ارزیاب خودش باشد؛ اگر خودتان را انتخاب کرده‌اید، همکار دیگری را به‌عنوان ارزیاب بگذارید."
           value={reviewer}
           onChange={(e) => setReviewer(e.target.value)}
           options={[
-            { value: '', label: 'خودم / منابع انسانی' },
+            { value: '', label: 'خودم (مدیر/منابع انسانی)' },
             ...people.filter((p) => p.kind === 'member').map((p) => ({ value: p.id, label: p.name })),
           ]}
         />

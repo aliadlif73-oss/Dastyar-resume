@@ -2,8 +2,10 @@
  * «آموزش و توسعه» — routes.
  *
  * Reading is open to every member (someone must be able to see their own course
- * list); writing the catalogue and enrolling people is `member` and up; nothing
- * here sends a letter or reminds anybody, and nothing gates a candidate.
+ * list and their own progress); writing the catalogue and enrolling people is
+ * `admin` and up, because a catalogue is a decision about other people's time.
+ * A member moves only their own status. Nothing here sends a letter or reminds
+ * anybody, and nothing gates a candidate.
  */
 import express from 'express';
 import * as db from '../db';
@@ -38,7 +40,7 @@ export function learningRoutes() {
 
   r.post(
     '/training/courses',
-    requireRole('member'),
+    requireRole('admin'),
     (req, res) => {
       const { org, user } = ctxOf(req);
       try {
@@ -52,7 +54,7 @@ export function learningRoutes() {
 
   r.patch(
     '/training/courses/:id',
-    requireRole('member'),
+    requireRole('admin'),
     (req, res) => {
       const { org, user } = ctxOf(req);
       try {
@@ -66,7 +68,7 @@ export function learningRoutes() {
 
   r.post(
     '/training/courses/:id/archive',
-    requireRole('member'),
+    requireRole('admin'),
     (req, res) => {
       const { org, user } = ctxOf(req);
       try {
@@ -94,7 +96,7 @@ export function learningRoutes() {
 
   r.post(
     '/training/assign',
-    requireRole('member'),
+    requireRole('admin'),
     (req, res) => {
       const { org, user } = ctxOf(req);
       try {

@@ -306,7 +306,13 @@ export function setStatus(
 ): db.TrainingAssignmentRow {
   const row = db.getTrainingAssignment(orgId, id);
   if (!row) throw new LearningError('این ثبت‌نام پیدا نشد.', 404, 'ASSIGNMENT_NOT_FOUND');
-  const next = oneOf(status, STATUSES, row.status);
+  // An unknown status must be refused, not silently treated as «no change»:
+  // the UI would report success for something that never happened.
+  const wanted = typeof status === 'string' ? (status as TrainingAssignmentStatus) : null;
+  if (!wanted || !STATUSES.includes(wanted)) {
+    throw new LearningError('وضعیت نامعتبر است؛ یکی از «ثبت‌نام‌شده»، «در حال یادگیری»، «تمام‌شده» یا «رها شد» را انتخاب کنید.', 400, 'BAD_STATUS');
+  }
+  const next = wanted;
   if (next === row.status) return row;
   const course = db.getTrainingCourse(orgId, row.courseId);
   const stamp = new Date().toISOString();
