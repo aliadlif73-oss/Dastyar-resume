@@ -1057,6 +1057,7 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
           record={record}
           jobId={record.jobId}
           jobTitle={jobTitle || record.roleTitle || record.departmentName}
+          stages={stages?.map((st) => ({ id: st.id, name: st.name }))}
           onClose={() => setInterviewOpen(false)}
           onScheduled={(_it, updated) => {
             if (updated) onChange?.(updated);
