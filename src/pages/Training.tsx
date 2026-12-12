@@ -28,7 +28,7 @@ import {
 } from '../components/ui';
 import { api, ApiError } from '../lib/api';
 import { useCan } from '../lib/auth';
-import { faDate, toPersianDigits } from '../lib/format';
+import { toPersianDigits } from '../lib/format';
 import { useAsync } from '../lib/useAsync';
 import { useTitle } from '../lib/useTitle';
 import {
@@ -569,7 +569,3 @@ function AssignModal({
     </Modal>
   );
 }
-
-/** Re-exported so the demo seed and tests can reuse the label maps. */
-export const TRAINING_LABELS = { TRAINING_STATUS_LABEL, TRAINING_FORMAT_LABEL, TRAINING_LEVEL_LABEL };
-export { faDate };

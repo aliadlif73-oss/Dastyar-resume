@@ -16,7 +16,6 @@ import {
   Card,
   CardHeader,
   Chip,
-  ConfirmDialog,
   EmptyState,
   ErrorState,
   Modal,
@@ -715,7 +714,3 @@ function PeopleModal({
     </Modal>
   );
 }
-
-/** Exported for reuse in the demo seed / tests. */
-export type { ReviewSheet };
-export { ConfirmDialog };
