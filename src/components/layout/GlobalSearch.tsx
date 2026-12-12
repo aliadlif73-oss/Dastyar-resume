@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, BriefcaseBusiness, CornerDownLeft, Plus, Search, Users } from 'lucide-react';
+import { ArrowLeft, BriefcaseBusiness, CornerDownLeft, GraduationCap, Plus, Search, Target, Users } from 'lucide-react';
 import { api } from '../../lib/api';
 import { navigate } from '../../lib/router';
 import { useDebounced } from '../../lib/useAsync';
@@ -89,6 +89,18 @@ export function GlobalSearch({ open, onClose }: { open: boolean; onClose: () => 
         key: 'jobs',
         to: '/app/jobs',
         render: (a) => <QuickRow active={a} icon={<BriefcaseBusiness className="w-4 h-4" />} title="همه فرصت‌های شغلی" />,
+      });
+      // The two post-hire places, so «آموزش» or «ارزیابی» is two keystrokes away
+      // for someone who lives in this app all day.
+      out.push({
+        key: 'training',
+        to: '/app/training',
+        render: (a) => <QuickRow active={a} icon={<GraduationCap className="w-4 h-4" />} title="آموزش و توسعه" hint="دوره‌ها، ثبت‌نام و پیشرفت" />,
+      });
+      out.push({
+        key: 'performance',
+        to: '/app/performance',
+        render: (a) => <QuickRow active={a} icon={<Target className="w-4 h-4" />} title="مدیریت عملکرد" hint="ارزیابی‌های من و دوره‌های در جریان" />,
       });
       return out;
     }
