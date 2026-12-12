@@ -101,3 +101,34 @@ export function versionAt(doc: RoleDoc | null | undefined, iso: string): RoleDoc
   for (const v of versions) if (v.atISO <= iso) found = v;
   return found || versions[0] || null;
 }
+
+/**
+ * «بازگرداندن نسخهٔ قبلی» — restore, never rewind.
+ *
+ * Choosing version 3 copies its text into a **new** version 4 attributed to the
+ * person who restored it. The history stays a record of what actually happened:
+ * you can always see that the text was once v3, then v1, then v3 again. Erasing
+ * the versions in between would make the history useless as evidence, which is
+ * the only reason it exists.
+ */
+export function restoreRoleDoc(
+  doc: RoleDoc | null | undefined,
+  n: number,
+  actor: { id: string; name: string },
+  atISO: string = new Date().toISOString()
+): RoleDoc | null {
+  const target = (doc?.versions || []).find((v) => v.n === n);
+  if (!target) return null;
+  return readRoleDoc(
+    {
+      responsibilities: target.responsibilities,
+      requirements: target.requirements,
+      success90: target.success90,
+      reportsTo: target.reportsTo,
+      teamSize: target.teamSize,
+    },
+    actor,
+    doc,
+    atISO
+  );
+}

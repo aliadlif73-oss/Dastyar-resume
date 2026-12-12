@@ -209,6 +209,7 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [restoreN, setRestoreN] = useState<number | null>(null);
 
   useEffect(() => {
     setForm({ ...empty, ...(job.roleDoc || {}) });
@@ -237,6 +238,27 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
       onSaved();
     } catch (e: any) {
       toast(e instanceof ApiError ? e.message : 'ذخیره ممکن نشد.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Restoring copies the old text into a *new* version — it never deletes the
+   * versions in between. The dialog says so, because «بازگرداندن» could easily
+   * be misread as «rewind».
+   */
+  const restore = async () => {
+    if (!restoreN) return;
+    setBusy(true);
+    try {
+      await api.jobs.restoreRoleDoc(job.id, restoreN);
+      toast(`متن نسخهٔ ${toPersianDigits(restoreN)} به‌عنوان نسخهٔ تازه ثبت شد.`);
+      setDirty(false);
+      setRestoreN(null);
+      onSaved();
+    } catch (e: any) {
+      toast(e instanceof ApiError ? e.message : 'بازگرداندن ممکن نشد.', 'error');
     } finally {
       setBusy(false);
     }
@@ -392,11 +414,24 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
                   <li key={v.n} className="flex items-start justify-between gap-2">
                     <span className="text-ink-2">
                       نسخهٔ {toPersianDigits(v.n)}
-                      {i === versions.length - 1 && <span className="text-brand-stronger"> · اکنون</span>}
+                      {i === versions.length - 1 && <span className="text-brand-stronger">، اکنون</span>}
                     </span>
-                    <span className="text-ink-4 text-left">
-                      {faDate(v.atISO)}
-                      {v.byName ? ` · ${v.byName}` : ''}
+                    <span className="flex items-center gap-2 text-ink-4 text-left">
+                      <span>
+                        {faDate(v.atISO)}
+                        {v.byName ? `، ${v.byName}` : ''}
+                      </span>
+                      {i < versions.length - 1 && (
+                        <button
+                          type="button"
+                          className="underline decoration-dotted underline-offset-2 hover:text-ink-2 disabled:opacity-50"
+                          disabled={busy || dirty}
+                          title={dirty ? 'اول تغییرات ذخیره‌نشده را ذخیره کنید.' : `متن نسخهٔ ${toPersianDigits(v.n)} به‌عنوان یک نسخهٔ تازه بازمی‌گردد`}
+                          onClick={() => setRestoreN(v.n)}
+                        >
+                          بازگرداندن
+                        </button>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -411,6 +446,16 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
           سند شغلی جای «معیارهای ارزیابی» را نمی‌گیرد: معیارها قاعدهٔ غربال‌اند، این سند قرارِ انسانی. یکی را با دیگری قاطی نکنید.
         </Callout>
       </div>
+      <ConfirmDialog
+        open={restoreN !== null}
+        onClose={() => setRestoreN(null)}
+        onConfirm={() => void restore()}
+        tone="primary"
+        title={restoreN ? `متن نسخهٔ ${toPersianDigits(restoreN)} بازگردانده شود؟` : 'بازگرداندن نسخه'}
+        description="متن آن نسخه به‌عنوان یک نسخهٔ تازه ثبت می‌شود و نسخهٔ کنونی هم در تاریخچه می‌ماند؛ چیزی پاک نمی‌شود. کارجویان تازه، همین متن را می‌بینند."
+        confirmLabel="بازگردان"
+        loading={busy}
+      />
     </div>
   );
 }

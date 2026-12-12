@@ -16,7 +16,8 @@ import { accessPayload, blockedByJob, canSeeJob, visibleJobIds, visibleJobs } fr
 import type { JobAccessMode } from '../../src/types/screening';
 import { RequisitionError, attachJob, checkAttachable, detachJob, jobRequisitionPayload } from '../requisitions';
 import { QuestionError, bankOf, readQuestionInput, seedFromKit } from '../stage-questions';
-import { readRoleDoc } from '../role-doc';
+import { readRoleDoc, restoreRoleDoc } from '../role-doc';
+import { toPersianDigits } from '../../src/utils/jalali';
 
 const EMPLOYMENT: EmploymentType[] = ['full-time', 'part-time', 'contract', 'remote', 'hybrid', 'internship'];
 const STATUS_LABEL: Record<JobStatus, string> = { open: 'باز', paused: 'متوقف', closed: 'بسته‌شده' };
@@ -330,6 +331,23 @@ export function jobRoutes(): express.Router {
     if (updated && status && status !== prevStatus) {
       db.logActivity(org.id, actorOf(req), 'job.status', `وضعیت «${updated.roleTitle}» را به «${STATUS_LABEL[status]}» تغییر داد`, { jobId: job.id });
     }
+    res.json({ job: updated });
+  });
+
+  /**
+   * «بازگرداندن نسخهٔ قبلی سند شغلی» — a copy forward, not a rewind: the restored
+   * text becomes a new version, so the history still shows what happened.
+   */
+  r.post('/jobs/:id/role-doc/restore', requireRole('admin'), (req, res) => {
+    const { org } = ctxOf(req);
+    const job = db.getJob(org.id, req.params.id);
+    if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+    const n = Number(req.body?.n);
+    if (!Number.isFinite(n) || n < 1) return res.status(400).json({ error: 'شمارهٔ نسخه را مشخص کنید.', code: 'VERSION_REQUIRED' });
+    const next = restoreRoleDoc(job.roleDoc, Math.round(n), actorOf(req));
+    if (!next) return res.status(404).json({ error: 'این نسخه از سند شغلی پیدا نشد (شاید از تاریخچه حذف شده باشد).', code: 'VERSION_NOT_FOUND' });
+    const updated = db.updateJob(org.id, job.id, { roleDoc: next });
+    db.logActivity(org.id, actorOf(req), 'settings.changed', `سند شغلی «${job.roleTitle}» را به متن نسخهٔ ${toPersianDigits(Math.round(n))} بازگرداند (نسخهٔ ${toPersianDigits(next.versions![next.versions!.length - 1].n)})`, { jobId: job.id });
     res.json({ job: updated });
   });
 

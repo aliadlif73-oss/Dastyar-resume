@@ -467,6 +467,11 @@ export const api = {
       get<{ kit: InterviewKit }>(`/api/jobs/${id}/interview-kit${resumeId ? `?resumeId=${encodeURIComponent(resumeId)}` : ''}`),
     update: (id: string, b: Partial<JobInput> & { status?: Job['status']; applyBy?: string; titleEn?: string; descriptionEn?: string; accessMode?: JobAccessMode; allowedUserIds?: string[]; roleDoc?: Partial<Omit<RoleDoc, 'updatedAtISO' | 'updatedByName'>> }) =>
       patch<{ job: Job }>(`/api/jobs/${id}`, b),
+    /**
+     * «بازگرداندن نسخهٔ قبلی سند شغلی» — the old text is copied forward into a
+     * new version; the history is never rewritten.
+     */
+    restoreRoleDoc: (id: string, n: number) => post<{ job: Job }>(`/api/jobs/${id}/role-doc/restore`, { n }),
     remove: (id: string) => del<{ ok: boolean }>(`/api/jobs/${id}`),
     analysis: (id: string, state: 'start' | 'cancel', opts?: RequestOptions) =>
       post<{ job: Job }>(`/api/jobs/${id}/analysis`, { state }, opts),

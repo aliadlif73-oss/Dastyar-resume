@@ -26,7 +26,7 @@ import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
 import { publicProfileOf, readinessOf } from '../server/org-profile';
 import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
 import { parseClock, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../server/free-slots';
-import { readRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
+import { readRoleDoc, restoreRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
 import { mergeApplicantIdentity } from '../server/applicant';
 import { ROLE_DOC_VERSION_CAP, type RoleDoc } from '../src/types/screening';
 
@@ -839,6 +839,16 @@ const u: JobUnderstanding = {
   assert(doc.versions![doc.versions!.length - 1].responsibilities === 'متن 44', 'role doc: the newest version survives the cap');
   const blank: RoleDoc = { ...empty, updatedAtISO: null, updatedByName: null };
   assert(roleDocEmpty(blank) && !roleDocEmpty(v2), 'role doc: «empty» means nothing a candidate could read');
+
+  // «بازگرداندن» copies forward: v1's text comes back as v3, v2 stays in history.
+  const restored = restoreRoleDoc(v2, 1, { id: 'u3', name: 'مالک' }, '2026-01-04T00:00:00.000Z')!;
+  assert(restored.responsibilities === 'مدیریت تیم' && restored.success90 === '', 'role doc: restore brings back the old text');
+  assert(restored.versions!.length === 3 && restored.versions![2].n === 3, 'role doc: restore appends a version instead of rewinding', String(restored.versions!.length));
+  assert(restored.versions![1].n === 2 && restored.versions![1].success90 === 'تحویل نسخهٔ اول', 'role doc: the version that was replaced stays in history');
+  assert(restored.updatedByName === 'مالک', 'role doc: the restore is attributed to whoever restored it');
+  assert(restoreRoleDoc(v2, 99, actor) === null, 'role doc: an unknown version is refused, not guessed');
+  assert(restoreRoleDoc(null, 1, actor) === null, 'role doc: restoring with no document is a no-op');
+  assert(restoreRoleDoc(v2, 1, actor, '2026-01-05T00:00:00.000Z')!.versions!.length === 3, 'role doc: restoring the same text twice does not add another version');
 }
 
 
