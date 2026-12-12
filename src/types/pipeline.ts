@@ -86,6 +86,19 @@ export interface ScorecardCriterion {
  * record from the AI screening: this is what humans decided, and the panel view
  * shows the two side by side instead of blending them into one number.
  */
+/**
+ * What an interviewer wrote against one of the workspace's own questions
+ * («سؤال‌های هر مصاحبه»). The question text is copied in: HR may reword or
+ * delete the bank entry later, and the note must still read as it was written.
+ */
+export interface QuestionNote {
+  questionId: string;
+  /** Which stage the question belonged to — «مصاحبهٔ دوم» vs «غربال». */
+  stageId: string;
+  text: string;
+  note: string;
+}
+
 export interface InterviewFeedback {
   id: string;
   interviewId: string | null;
@@ -95,6 +108,8 @@ export interface InterviewFeedback {
   reviewerName: string;
   recommendation: FeedbackRecommendation;
   criteria: ScorecardCriterion[];
+  /** «پاسخ سؤال‌های خود سازمان» — optional, and never converted into a score. */
+  questionNotes?: QuestionNote[];
   notes: string;
   atISO: string;
   atJalali: string;

@@ -940,7 +940,7 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
                 )}
               </div>
             </section>
-            <ScorecardSection resumeId={record.id} criteria={criteria || []} compact />
+            <ScorecardSection resumeId={record.id} jobId={record.jobId} criteria={criteria || []} compact />
             <CommentsSection resumeId={record.id} />
             <section>
               <SectionTitle icon={ShieldCheck}>دادهٔ شخصی کارجو</SectionTitle>

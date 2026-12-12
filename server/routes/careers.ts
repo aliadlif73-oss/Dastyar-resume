@@ -22,7 +22,7 @@ import { formatJalaliDate, toPersianDigits } from '../../src/utils/jalali';
 import { tehranJalaliOf } from '../tehran-time';
 import type { CareerSettings, PortalLang, PublicCareersPage, PublicJobDetail, PublicJobSummary } from '../../src/types/careers';
 import { publicProfileOf } from '../org-profile';
-import type { FeedbackRecommendation, InterviewFeedback, ScorecardSummary } from '../../src/types/pipeline';
+import type { FeedbackRecommendation, InterviewFeedback, QuestionNote, ScorecardSummary } from '../../src/types/pipeline';
 import type { Job, ResumeRecord } from '../../src/types/screening';
 import { systemSettings } from '../platform';
 import { markOfferReached, markOutcome, memberByCode, recordReferral } from '../referrals';
@@ -855,16 +855,31 @@ export function careerRoutes() {
           return { criterionId, title: titles.get(criterionId)!, score, note: str(c?.note, 300) };
         })
         .filter(Boolean) as InterviewFeedback['criteria'];
-      if (!criteria.length && !notes) {
-        return res.status(400).json({ error: 'دست‌کم امتیاز یک معیار یا یک یادداشت لازم است.' });
-      }
-
       const interviewId = str(req.body?.interviewId, 80) || null;
       if (interviewId) {
         const interview = db.getInterview(org.id, interviewId);
         if (!interview || interview.resumeId !== rec.id) {
           return res.status(400).json({ error: 'این جلسه به این کارجو تعلق ندارد.' });
         }
+      }
+
+      // «پاسخ سؤال‌های خود سازمان»: the note is written against a question the
+      // workspace itself wrote. Only questions of this opening are accepted, and
+      // the question text is copied into the record — HR may reword the bank
+      // tomorrow without silently rewriting what the interviewer wrote today.
+      const questionRows = db.listStageQuestions(org.id, job.id);
+      const questionNotes: QuestionNote[] = (Array.isArray(req.body?.questionNotes) ? req.body.questionNotes : [])
+        .slice(0, 40)
+        .map((raw: any) => {
+          const questionId = str(raw?.questionId, 80);
+          const row = questionRows.find((q) => q.id === questionId);
+          const note = str(raw?.note, 600);
+          if (!row || !note) return null;
+          return { questionId: row.id, stageId: row.stageId, text: row.text, note };
+        })
+        .filter(Boolean) as QuestionNote[];
+      if (!criteria.length && !notes && !questionNotes.length) {
+        return res.status(400).json({ error: 'دست‌کم امتیاز یک معیار، پاسخ یک سؤال، یا یک یادداشت لازم است.' });
       }
 
       const stamp = new Date();
@@ -878,6 +893,7 @@ export function careerRoutes() {
         reviewerName: user.name,
         recommendation,
         criteria,
+        questionNotes,
         notes,
         atISO: stamp.toISOString(),
         atJalali: formatJalaliDate(tehranJalaliOf(stamp), true),

@@ -6,7 +6,7 @@ import { emitChange } from '../../lib/events';
 import { faRelative, toPersianDigits } from '../../lib/format';
 import type { ScorecardSummary } from '../../types/pipeline';
 import { FEEDBACK_LABEL } from '../../types/pipeline';
-import type { Criterion } from '../../types/screening';
+import type { Criterion, StageQuestion } from '../../types/screening';
 
 /**
  * «کارت ارزیابی» — what the interviewers thought, kept apart from the AI score.
@@ -17,11 +17,14 @@ import type { Criterion } from '../../types/screening';
  */
 export function ScorecardSection({
   resumeId,
+  jobId,
   criteria,
   interviewId,
   compact,
 }: {
   resumeId: string;
+  /** Used to load the workspace's own questions for this opening. */
+  jobId?: string;
   criteria: Criterion[];
   interviewId?: string | null;
   compact?: boolean;
@@ -106,6 +109,16 @@ export function ScorecardSection({
                     ))}
                   </div>
                 )}
+                {f.questionNotes && f.questionNotes.length > 0 && (
+                  <div className="mt-2 space-y-1.5">
+                    {f.questionNotes.map((q) => (
+                      <div key={q.questionId} className="rounded-md bg-canvas border border-line-2 px-2 py-1.5">
+                        <p className="text-[11px] text-ink-4 leading-relaxed">{q.text}</p>
+                        <p className="text-[12px] text-ink-2 leading-relaxed mt-0.5 whitespace-pre-line">{q.note}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {f.notes && <p className="text-[12.5px] text-ink-3 mt-2 leading-relaxed whitespace-pre-line">{f.notes}</p>}
               </li>
             ))}
@@ -116,6 +129,7 @@ export function ScorecardSection({
       {open && (
         <FeedbackModal
           resumeId={resumeId}
+          jobId={jobId}
           criteria={criteria}
           interviewId={interviewId}
           onClose={() => setOpen(false)}
@@ -136,6 +150,7 @@ export function ScorecardSection({
 
 function FeedbackModal({
   resumeId,
+  jobId,
   criteria,
   interviewId,
   onClose,
@@ -144,6 +159,7 @@ function FeedbackModal({
   setError,
 }: {
   resumeId: string;
+  jobId?: string;
   criteria: Criterion[];
   interviewId?: string | null;
   onClose: () => void;
@@ -153,14 +169,36 @@ function FeedbackModal({
 }) {
   const [scores, setScores] = useState<Record<string, number>>({});
   const [notes, setNotes] = useState('');
+  // «سؤال‌های خود سازمان» — what HR wrote for this opening, in stage order.
+  const [questions, setQuestions] = useState<StageQuestion[]>([]);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [recommendation, setRecommendation] = useState<'strong_yes' | 'yes' | 'no' | 'strong_no' | ''>('');
   const [busy, setBusy] = useState(false);
 
   // A panel of more than eight criteria is not a scorecard, it is a form.
   const shown = criteria.slice(0, 8);
 
+  useEffect(() => {
+    if (!jobId) return;
+    let alive = true;
+    api.jobs.questions
+      .list(jobId)
+      .then((r) => {
+        if (alive) setQuestions(r.bank.questions.filter((q) => q.enabled));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [jobId]);
+
+  const answered = questions.filter((q) => (answers[q.id] || '').trim());
+
   async function save() {
     if (!recommendation) return setError('نظر نهایی خود را انتخاب کنید.');
+    if (!shown.some((c) => scores[c.id]) && !answered.length && !notes.trim()) {
+      return setError('دست‌کم امتیاز یک معیار، پاسخ یک سؤال، یا یک یادداشت بنویسید.');
+    }
     setError(null);
     setBusy(true);
     try {
@@ -170,6 +208,7 @@ function FeedbackModal({
         criteria: shown
           .filter((c) => scores[c.id])
           .map((c) => ({ criterionId: c.id, score: scores[c.id], note: '' })),
+        questionNotes: answered.map((q) => ({ questionId: q.id, note: answers[q.id].trim() })),
         notes,
       });
       onSaved(res.summary);
@@ -250,6 +289,36 @@ function FeedbackModal({
                       </button>
                     ))}
                   </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {questions.length > 0 && (
+          <div>
+            <p className="text-[13px] font-semibold text-ink-2 mb-1">سؤال‌های خود سازمان</p>
+            <p className="text-[11.5px] text-ink-4 mb-2 leading-relaxed">
+              هر چه شنیدید بنویسید؛ فقط سؤال‌هایی که پاسخ می‌دهید ثبت می‌شوند. این پاسخ‌ها نمره نمی‌شوند و تصمیم را خودکار نمی‌کنند.
+            </p>
+            <div className="space-y-2.5">
+              {questions.map((q) => (
+                <div key={q.id} className="rounded-[10px] border border-line px-3 py-2.5">
+                  <p className="text-[12.5px] text-ink leading-relaxed">{q.text}</p>
+                  {q.listen && (
+                    <p className="text-[11px] text-ink-4 mt-0.5 leading-relaxed">
+                      <span className="font-semibold text-ink-3">بشنوید: </span>
+                      {q.listen}
+                    </p>
+                  )}
+                  <TextArea
+                    wrapperClassName="mt-2"
+                    rows={2}
+                    maxLength={600}
+                    placeholder="پاسخ او، با شاهد مشخص"
+                    value={answers[q.id] || ''}
+                    onChange={(e) => setAnswers((a) => ({ ...a, [q.id]: e.target.value }))}
+                  />
                 </div>
               ))}
             </div>

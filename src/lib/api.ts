@@ -597,6 +597,8 @@ export const api = {
       interviewId?: string | null;
       recommendation: InterviewFeedback['recommendation'];
       criteria: Array<{ criterionId: string; score: number; note: string }>;
+      /** «پاسخ سؤال‌های خود سازمان» — the question text is copied by the server. */
+      questionNotes?: Array<{ questionId: string; note: string }>;
       notes: string;
     }) => post<{ summary: ScorecardSummary; mine: InterviewFeedback }>(`/api/resumes/${id}/feedback`, b),
   },
