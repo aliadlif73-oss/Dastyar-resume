@@ -12,7 +12,7 @@
  *     so the number can never drift from the truth.
  */
 import * as db from './db';
-import { formatJalaliDate, parseJalaliDateString, toJalaliDateString } from '../src/utils/jalali';
+import { formatJalaliDate, jalaliToGregorian, parseJalaliDateString, toJalaliDateString } from '../src/utils/jalali';
 import { tehranIsoFromJalali, tehranJalaliOf } from './tehran-time';
 import { TRAINING_FORMAT_LABEL, TRAINING_STATUS_LABEL } from '../src/types/learning';
 import type {
@@ -111,11 +111,28 @@ export function courseView(row: db.TrainingCourseRow): TrainingCourse {
   };
 }
 
+
+/** Whole Tehran calendar days between two instants (never negative). */
+function daysBetweenTehran(fromISO: string, toISO: string): number {
+  const from = new Date(fromISO);
+  const to = new Date(toISO);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return 0;
+  const dayNumber = (d: Date) => {
+    const j = tehranJalaliOf(d);
+    const g = jalaliToGregorian(j.year, j.month, j.day);
+    return Math.round(Date.UTC(g.year, g.month - 1, g.day) / DAY);
+  };
+  return dayNumber(to) - dayNumber(from);
+}
+
 export function assignmentView(row: db.TrainingAssignmentRow, courseTitle: string): TrainingAssignment {
   const due = row.dueISO ? new Date(row.dueISO).getTime() : null;
+  // Calendar days in Tehran, like every other count in the app: a due date is
+  // «23:59 that day», so whole 24-hour blocks would call it overdue at 10:00 the
+  // next morning by 0 days — showing a badge that says «۰ روز گذشته».
   const overdueDays =
-    row.status !== 'completed' && row.status !== 'dropped' && due !== null
-      ? Math.floor((Date.now() - due) / DAY)
+    row.status !== 'completed' && row.status !== 'dropped' && row.dueISO
+      ? Math.max(0, daysBetweenTehran(row.dueISO, new Date().toISOString()))
       : 0;
   return {
     id: row.id,
