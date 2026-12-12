@@ -199,6 +199,55 @@ async function main() {
       assert((await call('DELETE', `/api/references/referees/${refereeId}`, M2)).status === 403, 'nor deleted');
     }
 
+    // The same rule for every candidate-scoped module: a score, a video, a
+    // personality profile or a parting comment is personal to somebody in a
+    // funnel this member cannot open — and so are the lists that report them.
+    await call('PUT', '/api/video/settings', A, {
+      jobId: secret.id,
+      enabled: true,
+      questions: [{ text: 'چرا این نقش؟', seconds: 60 }],
+    });
+    const m2Video = await call('POST', '/api/video/invites', M2, { resumeId: candidate.id });
+    assert(m2Video.status === 403, 'a member cannot invite a hidden candidate to a video interview', String(m2Video.status));
+    const video = await call('POST', '/api/video/invites', A, { resumeId: candidate.id });
+    assert(video.status === 201, 'the admin can', String(video.status));
+    const inviteId = video.json.invite?.id as string;
+    const m2VideoList = await call('GET', '/api/video', M2);
+    assert(!m2VideoList.json.invites.some((i: any) => i.id === inviteId), 'the invitation is not in their video list');
+    const m1VideoList = await call('GET', '/api/video', M1);
+    assert(m1VideoList.json.invites.some((i: any) => i.id === inviteId), 'the chosen member sees it');
+    assert((await call('POST', `/api/video/invites/${inviteId}/viewed`, M2)).status === 403, 'nor can they read the recording');
+    assert((await call('POST', `/api/video/invites/${inviteId}/review`, M2, { rating: 1 })).status === 403, 'nor rate it');
+
+    const codeInvite = await call('POST', '/api/code/invites', A, { resumeId: candidate.id, challengeId: 'normalize-phones' });
+    const codeId = codeInvite.json.invite?.id as string;
+    const m2Code = await call('POST', '/api/code/invites', M2, { resumeId: candidate.id, challengeId: 'normalize-phones' });
+    assert(m2Code.status === 403, 'the coding challenge of a hidden candidate is refused', String(m2Code.status));
+    assert(!(await call('GET', '/api/code/invites', M2)).json.items.some((i: any) => i.id === codeId), 'and never listed to them');
+    assert((await call('GET', `/api/code/invites/${codeId}`, M2)).status === 403, 'nor opened by its id');
+
+    const psychInvite = await call('POST', '/api/psych/invites', A, { resumeId: candidate.id });
+    const psychId = psychInvite.json.invite?.id as string;
+    assert((await call('POST', '/api/psych/invites', M2, { resumeId: candidate.id })).status === 403, 'nor sent a personality test');
+    assert(!(await call('GET', '/api/psych/invites', M2)).json.items.some((i: any) => i.id === psychId), 'nor is the result listed to them');
+    assert((await call('GET', `/api/psych/invites/${psychId}`, M2)).status === 403, 'nor readable by its id');
+
+    const assessment = await call('POST', '/api/assessments', A, { resumeId: candidate.id, templateId: 'behavioral-core' });
+    const assessmentId = assessment.json.assessment?.id as string;
+    assert((await call('POST', '/api/assessments', M2, { resumeId: candidate.id, templateId: 'behavioral-core' })).status === 403, 'nor invited to an assessment');
+    assert(!(await call('GET', '/api/assessments', M2)).json.items.some((a: any) => a.id === assessmentId), 'nor is the assessment listed to them');
+    assert((await call('GET', `/api/assessments/${assessmentId}`, M2)).status === 403, 'nor its score by id');
+
+    const survey = await call('POST', '/api/surveys', A, { resumeId: candidate.id, stage: 'after_interview' });
+    const surveyId = survey.json.survey?.id as string;
+    assert((await call('POST', '/api/surveys', M2, { resumeId: candidate.id, stage: 'after_interview' })).status === 403, 'nor surveys a hidden candidate');
+    const m2Surveys = await call('GET', '/api/surveys', M2);
+    assert(!m2Surveys.json.items.some((x: any) => x.id === surveyId), 'nor reads their parting comment');
+    assert(m2Surveys.json.report.sent === 0, 'the roll-up counts only what they may read', String(m2Surveys.json.report.sent));
+    assert((await call('GET', `/api/surveys/${surveyId}`, M2)).status === 403, 'nor by its id');
+
+    assert((await call('GET', `/api/background/${candidate.id}`, M2)).status === 403, 'nor the background check of a hidden candidate');
+
     const search = await call('GET', `/api/search?q=${encodeURIComponent('مدیر مالی')}`, M2);
     assert(!search.json.jobs.some((j: any) => j.id === secret.id), 'search does not reveal the opening');
     assert(!search.json.candidates.some((c: any) => c.id === candidate.id), 'nor its candidate');

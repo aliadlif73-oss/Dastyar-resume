@@ -12,6 +12,7 @@ import type { Request } from 'express';
 import * as db from '../db';
 import { ctxOf } from '../auth';
 import { blockedByBlind } from '../blind';
+import { blockedByResume, canSeeResumeId } from '../job-access';
 import { h, str } from './util';
 import {
   AssessmentError,
@@ -37,6 +38,17 @@ function originOf(req: Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
   return `${proto}://${host}`;
+}
+
+/**
+ * An assessment names the candidate and carries their score. If the opening the
+ * candidate is in was not shared with this person, the invite is not either —
+ * whether it is reached by resume id, by job id, or by its own id.
+ */
+function blockedByAssessment(req: express.Request, res: express.Response, row: db.AssessmentInviteRow | null): boolean {
+  if (!row) return false;
+  const { org } = ctxOf(req);
+  return blockedByResume(req, res, db.getResume(org.id, row.resumeId));
 }
 
 function fail(res: express.Response, err: unknown) {
@@ -129,6 +141,7 @@ export function assessmentRoutes() {
       const base = originOf(req);
       const items = db
         .listAssessments(org.id, { jobId: str(req.query.jobId, 80) || undefined, resumeId: str(req.query.resumeId, 80) || undefined })
+        .filter((row) => canSeeResumeId(org.id, ctxOf(req).user, row.resumeId))
         .map((row) => viewOf(row, base));
       const completed = items.filter((a) => a.status === 'completed');
       const scored = completed.filter((a) => a.score !== null);
@@ -184,6 +197,7 @@ export function assessmentRoutes() {
     '/assessments/provider',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByResume(req, res, db.getResume(org.id, str(req.body?.resumeId, 80)))) return;
       if (blockedByBlind(org, res)) return;
       try {
         const row = createProviderInvite(org.id, { id: user.id, name: user.name }, {
@@ -206,6 +220,7 @@ export function assessmentRoutes() {
       const { org } = ctxOf(req);
       const row = db.getAssessment(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'آزمون پیدا نشد.' });
+      if (blockedByAssessment(req, res, row)) return;
       res.json({ assessment: viewOf(row, originOf(req)) });
     })
   );
@@ -215,6 +230,7 @@ export function assessmentRoutes() {
     '/assessments',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByResume(req, res, db.getResume(org.id, str(req.body?.resumeId, 80)))) return;
       if (blockedByBlind(org, res)) return;
       try {
         const row = createInvite(org.id, user, {
@@ -233,9 +249,10 @@ export function assessmentRoutes() {
     '/assessments/:id/send',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
-      if (blockedByBlind(org, res)) return;
       const row = db.getAssessment(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'آزمون پیدا نشد.' });
+      if (blockedByAssessment(req, res, row)) return;
+      if (blockedByBlind(org, res)) return;
       try {
         const result = await sendInvite(org.id, row.id, viewOf(row, originOf(req)).url || '', user);
         res.json({ assessment: viewOf(result.assessment, originOf(req)), emailed: result.emailed });
@@ -249,6 +266,7 @@ export function assessmentRoutes() {
     '/assessments/:id/cancel',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByAssessment(req, res, db.getAssessment(org.id, str(req.params.id, 80)))) return;
       try {
         const row = cancelInvite(org.id, str(req.params.id, 80), user);
         res.json({ assessment: viewOf(row, originOf(req)) });
@@ -266,6 +284,7 @@ export function assessmentRoutes() {
     '/assessments/:id/result',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByAssessment(req, res, db.getAssessment(org.id, str(req.params.id, 80)))) return;
       try {
         const row = recordExternal(
           org.id,
