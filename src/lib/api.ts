@@ -658,6 +658,32 @@ export const api = {
       sendInvite: boolean;
     }) => post<{ interview: InterviewRecord; calendarError: string | null; emailError: string | null; record: ResumeListItem | null }>('/api/interviews', b, { timeoutMs: 90_000 }),
     cancel: (id: string) => del<{ interview: InterviewRecord; calendarError: string | null }>(`/api/interviews/${encodeURIComponent(id)}`),
+    /**
+     * «تایم خالی» — which Tehran times on that day fit this panel and this
+     * candidate. Read-only, and only the workspace's own interviews count.
+     */
+    freeSlots: (p: { date: string; durationMin: number; interviewerIds: string[]; candidateEmail?: string | null }) =>
+      get<{
+        date: string;
+        durationMin: number;
+        slots: Array<{
+          time: string;
+          startsAtISO: string;
+          endsAtISO: string;
+          freeInterviewerIds: string[];
+          busyInterviewerIds: string[];
+          candidateBusy: boolean;
+        }>;
+        busy: Array<{ id: string; time: string; durationMin: number; interviewerNames: string[]; candidateName: string; title: string }>;
+        note: string;
+      }>(
+        `/api/interviews/free-slots${qs({
+          date: p.date,
+          durationMin: String(p.durationMin),
+          interviewerIds: p.interviewerIds.join(','),
+          candidateEmail: p.candidateEmail || '',
+        })}`
+      ),
     /** «یادآوری»: sends the reminders that are due right now (one day before). */
     sendReminders: () =>
       post<{ reminders: { due: number; sent: number; skipped: unknown[]; failed: unknown[]; atISO: string }; hours: number }>(

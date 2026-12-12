@@ -16,6 +16,7 @@ import { candidateName, faDate, toPersianDigits } from '../../lib/format';
 import { getTodayJalali, toJalaliDateString } from '../../utils/jalali';
 import { emitChange } from '../../lib/events';
 import { Button, ButtonLink, Callout, Modal, Select, Switch, TextArea, TextInput, toast } from '../ui';
+import { FreeSlotPicker } from './FreeSlotPicker';
 
 const DURATIONS = [30, 45, 60, 90, 120];
 
@@ -229,6 +230,15 @@ export function InterviewModal({
               options={DURATIONS.map((d) => ({ value: String(d), label: `${d.toLocaleString('fa-IR')} دقیقه` }))}
             />
           </div>
+
+          <FreeSlotPicker
+            date={date}
+            durationMin={duration}
+            interviewerIds={interviewerIds}
+            candidateEmail={email}
+            value={time}
+            onPick={setTime}
+          />
 
           <div>
             <p className="text-sm font-semibold text-ink mb-1.5">مصاحبه‌گران</p>

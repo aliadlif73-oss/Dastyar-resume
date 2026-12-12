@@ -156,7 +156,7 @@ export default function Training() {
                       <p className="text-[14px] font-bold text-ink">{course.title}</p>
                       <p className="text-[11.5px] text-ink-3 mt-0.5">
                         {TRAINING_FORMAT_LABEL[course.format]} · {TRAINING_LEVEL_LABEL[course.level]}
-                        {course.hours ? ` · ${toPersianDigits(course.hours)} ساعت` : ''}
+                        {course.hours ? `، ${toPersianDigits(course.hours)} ساعت` : ''}
                         {course.provider ? ` · ${course.provider}` : ''}
                       </p>
                     </div>

@@ -342,7 +342,7 @@ function RoleDocPanel({ job, onSaved }: { job: Job; onSaved: () => void }) {
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-2 pt-3">
               <span className="text-[11.5px] text-ink-4">
                 {form.updatedByName
-                  ? `آخرین ویرایش: ${form.updatedByName}${form.updatedAtISO ? ` · ${faDate(form.updatedAtISO)}` : ''}`
+                  ? `آخرین ویرایش: ${form.updatedByName}${form.updatedAtISO ? `، ${faDate(form.updatedAtISO)}` : ''}`
                   : 'هنوز ذخیره نشده است'}
               </span>
               <div className="flex items-center gap-2">

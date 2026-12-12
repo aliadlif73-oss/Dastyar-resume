@@ -9,7 +9,7 @@ import { matchesSearch, normalizeForSearch, normalizePersianText } from '../src/
 import { faRelative } from '../src/lib/format';
 import { assemblePageText, restoreZwnj, type PdfTextItem } from '../src/lib/pdfLayout';
 import { blindLabel, maskText, redactRecord } from '../server/blind';
-import { bankSummary, matchPacksByCriteria, matchRole } from '../server/interview-kit';
+import { bankSummary, buildInterviewKit, matchPacksByCriteria, matchRole } from '../server/interview-kit';
 import { buildTeamReport } from '../server/team-report';
 import { COST_KINDS, byKind, normalizeAssumption, readAssumptionInput, readCostInput } from '../server/costs';
 import { ASSESSMENT_TEMPLATES, QUESTION_COUNT, TEMPLATE_COUNT, templateById } from '../server/assessment-bank';
@@ -20,7 +20,12 @@ import crypto from 'crypto';
 import { base32Decode, base32Encode, generateRecoveryCodes, generateSecret, hashRecoveryCode, hotp, otpauthUrl, secondsLeft, stepAt, verifyTotp } from '../server/totp';
 import fs from 'fs';
 import path from 'path';
-import type { JobUnderstanding } from '../src/types/screening';
+import type { JobUnderstanding, StageQuestion } from '../src/types/screening';
+import { scoreOf } from '../server/performance';
+import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
+import { publicProfileOf, readinessOf } from '../server/org-profile';
+import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
+import { parseClock, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../server/free-slots';
 
 let failures = 0;
 function assert(cond: boolean, label: string, extra = '') {
@@ -661,6 +666,142 @@ const u: JobUnderstanding = {
   );
   assert(!c.isInCompare('a') && !c.isInCompare('z'), 'compare: signed out, the tray is empty');
   delete (globalThis as any).localStorage;
+}
+
+
+// ---- «مدیریت عملکرد»: نمره فقط از معیار، و امضا فقط توسط دو طرف ----
+{
+  const criteria = [
+    { id: 'c1', title: 'کیفیت', hint: '', type: 'scale' as const, max: 5, options: [], weight: 2 },
+    { id: 'c2', title: 'همکاری', hint: '', type: 'scale' as const, max: 5, options: [], weight: 1 },
+    { id: 'c3', title: 'یادداشت', hint: '', type: 'text' as const, max: 0, options: [], weight: 0 },
+  ];
+  assert(scoreOf([], []) === null, 'performance: no rubric means no score');
+  assert(scoreOf(criteria, []) === null, 'performance: an empty sheet has no score');
+  const weighted = scoreOf(criteria, [
+    { criterionId: 'c1', value: 5, note: 'شاهد' },
+    { criterionId: 'c2', value: 2, note: 'کمتر از سقف' },
+    { criterionId: 'c3', value: 'متن آزاد', note: '' },
+  ]);
+  // (100×2 + 40×1) / 3 = 80 — normalised to 0–100, and the text answer never becomes a number.
+  assert(weighted === 80, 'performance: score is the weighted mean of scale answers only', String(weighted));
+  const partial = scoreOf(criteria, [{ criterionId: 'c1', value: 4, note: '' }]);
+  assert(partial === 80, 'performance: unanswered scales are not counted as zero', String(partial));
+}
+
+// ---- «پروفایل سازمان»: ارزش بی‌«در عمل» یک شعار است، و بخش خالی منتشر نمی‌شود ----
+{
+  const empty = EMPTY_ORG_PROFILE;
+  const r0 = readinessOf(empty);
+  assert(r0.percent === 0 && r0.sloganValues.length === 0, 'profile: an empty profile is 0٪, without inventing a slogan');
+
+  const profile: OrgProfile = {
+    ...empty,
+    mission: 'ما نرم‌افزار پرداخت برای فروشگاه‌های کوچک می‌سازیم و آن را ساده نگه می‌داریم.',
+    whyUs: '',
+    values: [
+      { id: 'v1', title: 'شفافیت', statement: 'اعداد را همه می‌بینند', inPractice: 'داشبورد درآمد در جلسهٔ هفتگی' },
+      { id: 'v2', title: 'مالکیت', statement: 'هر کار یک صاحب دارد', inPractice: '' },
+    ],
+    benefits: ['بیمهٔ تکمیلی', 'دورکاری', 'بودجهٔ آموزش'],
+    process: [
+      { id: 'p1', title: 'گفت‌وگوی اول', duration: '۳۰ دقیقه', detail: 'با منابع انسانی' },
+      { id: 'p2', title: 'مصاحبهٔ فنی', duration: '۶۰ دقیقه', detail: 'با سرپرست تیم' },
+    ],
+    responseDays: 5,
+  };
+  const r = readinessOf(profile);
+  assert(r.mission && r.values && r.benefits && r.process && !r.whyUs, 'profile: readiness names exactly the missing sections');
+  assert(r.sloganValues.length === 1 && r.sloganValues[0] === 'مالکیت', 'profile: a value with no «در عمل» is flagged as a slogan', r.sloganValues.join(','));
+  const pub = publicProfileOf(profile);
+  assert(pub.filled && pub.values.length === 2 && pub.benefits[0] === 'بیمهٔ تکمیلی' && pub.process.length === 2, 'profile: the public view carries what was written');
+  assert(!publicProfileOf(empty).filled, 'profile: an empty profile is not published at all');
+  assert(publicProfileOf(null).values.length === 0, 'profile: a missing profile has no invented values');
+}
+
+// ---- «سؤال‌های هر مصاحبه»: مرحله باید از خود آگهی باشد، و ویرایش یک‌فیلدی بقیه را نمی‌خورد ----
+{
+  const job = { id: 'j1', roleTitle: 'کارشناس فروش', understanding: u } as any;
+  const ok = readQuestionInput(job, { stageId: 'stage_interview', text: 'یک مذاکرهٔ سخت را بگویید.', minutes: 99 });
+  assert(ok.minutes === 30, 'questions: a 99-minute question is capped at 30', String(ok.minutes));
+  assert(ok.criterionId === null && ok.enabled === true, 'questions: defaults are «no criterion» and enabled');
+  assert(readQuestionInput(job, { stageId: 'stage_screening', text: 'یک سؤال معتبر دیگر', criterionId: 'nope' }).criterionId === null, 'questions: a criterion that does not exist is dropped, the question stays');
+
+  const caught = (body: any) => {
+    try {
+      readQuestionInput(job, body);
+      return null;
+    } catch (e: any) {
+      return e.code;
+    }
+  };
+  assert(caught({ stageId: 'nope', text: 'این یک سؤال با متن کافی است' }) === 'UNKNOWN_STAGE', 'questions: a stage from another board is refused');
+  assert(caught({ stageId: 'stage_interview', text: 'کوتاه' }) === 'TEXT_TOO_SHORT', 'questions: an eight-character question is refused');
+
+  const rows: StageQuestion[] = [
+    { id: 'q1', stageId: 'stage_interview', text: 'اول', listen: '', red: '', minutes: 5, criterionId: null, enabled: true, createdAtISO: '2026-01-01T00:00:00.000Z', createdByName: 'الف' },
+    { id: 'q2', stageId: 'stage_interview', text: 'دوم', listen: '', red: '', minutes: 7, criterionId: null, enabled: false, createdAtISO: '2026-01-02T00:00:00.000Z', createdByName: 'ب' },
+  ];
+  const bank = bankOf('org', job, rows);
+  const total = bank.totals.find((t) => t.stageId === 'stage_interview')!;
+  assert(total.count === 1 && total.minutes === 5, 'questions: a switched-off question does not count toward the stage length');
+  assert(bank.stages.length === (job.understanding ? 6 : 0) && bank.criteria.length === 2, 'questions: the editor gets the job\'s own stages and criteria');
+
+  const seeded = seedFromKit(job, 'stage_interview', 'الف', '2026-01-01T00:00:00.000Z', () => 'sq_x', buildInterviewKit({ org: {} as any, job, candidate: null }));
+  assert(seeded.length > 0 && seeded.every((q) => q.stageId === 'stage_interview' && q.text.length >= 8), 'questions: the kit seeds real questions into the chosen stage', String(seeded.length));
+  assert(seeded.length <= 20, 'questions: an import never dumps an unbounded list into one stage');
+}
+
+// ---- «سند شغلی» و «کیت مصاحبه»: سؤال‌های خودی، به‌ترتیب، در کنار پیشنهادها ----
+{
+  const job = { id: 'j1', roleTitle: 'کارشناس فروش', departmentName: 'فروش', understanding: u } as any;
+  const kit = buildInterviewKit({ org: {} as any, job, candidate: null });
+  assert(kit.sections.length >= 3 && kit.durationMin > 0, 'kit: still composed and timed as before');
+  assert(kit.ownQuestions === undefined, 'kit: the builder itself knows nothing about the workspace bank (the route attaches it)');
+}
+
+
+// ---- «تایم خالی»: تداخل مصاحبه‌گر و کارجو، و مرزهای روز کاری ----
+{
+  const day = '۱۴۰۵/۰۸/۱۲';
+  const at = (t: string) => tehranInstant(day, t)!;
+  assert(at('09:00').endsWith('05:30:00.000Z'), 'slots: 09:00 Tehran is 05:30Z', at('09:00'));
+  assert(tehranClock(at('10:30')) === '10:30', 'slots: the clock round-trips in Tehran time', tehranClock(at('10:30')));
+  assert(parseClock('۱۰:۳۰')?.h === 10 && parseClock('9:05')?.m === 5, 'slots: Persian and plain digits both parse');
+  assert(parseClock('25:00') === null && parseJalali('۱۴۰۵/۱۳/۰۱') === null, 'slots: an impossible clock or month is refused');
+
+  const busy = [
+    { id: 'i1', startsAtISO: at('10:00'), durationMin: 45, interviewerIds: ['m1'], candidateEmail: 'a@b.c', jobTitle: '', candidateName: '', title: 'اول' },
+    { id: 'i2', startsAtISO: at('14:00'), durationMin: 60, interviewerIds: ['m2'], candidateEmail: null, jobTitle: '', candidateName: '', title: 'دوم' },
+  ];
+  const now = new Date(at('08:00'));
+  const base = { dateJalali: day, durationMin: 30, interviewerIds: ['m1'], from: '09:00', to: '18:00', stepMin: 30, now };
+
+  const slots = suggestSlots(base, busy);
+  const find = (t: string) => slots.find((s) => s.time === t)!;
+  assert(slots.length > 10 && slots[0].time === '09:00', 'slots: the day starts at 09:00 and offers the whole window');
+  assert(find('09:30').busyInterviewerIds.length === 0, 'slots: 09:30–10:00 ends exactly when the other starts — not a conflict');
+  assert(find('10:00').busyInterviewerIds.includes('m1'), 'slots: the booked half hour is marked for that interviewer');
+  assert(find('10:30').busyInterviewerIds.includes('m1'), 'slots: 10:30 still overlaps a 10:00+45 session');
+  assert(find('11:00').busyInterviewerIds.length === 0, 'slots: 11:00 is free again');
+  assert(find('17:30') !== undefined, 'slots: a session that ends exactly at 18:00 is still inside the day');
+  const longSlots = suggestSlots({ ...base, durationMin: 45 }, busy);
+  assert(longSlots.find((s) => s.time === '17:30') === undefined && longSlots.find((s) => s.time === '17:00') !== undefined, 'slots: a session that would end after 18:00 is not offered');
+  assert(find('10:00').candidateBusy === false, 'slots: the candidate is only marked when their e-mail matches');
+
+  const otherPanel = suggestSlots({ ...base, interviewerIds: ['m2'] }, busy);
+  assert(otherPanel.find((s) => s.time === '10:00')!.busyInterviewerIds.length === 0, 'slots: another interviewer is free at the same time');
+  assert(otherPanel.find((s) => s.time === '14:00')!.busyInterviewerIds.includes('m2'), 'slots: the second conflict is that interviewer\'s own');
+
+  const withCandidate = suggestSlots({ ...base, candidateEmail: 'A@B.C' }, busy);
+  assert(withCandidate.find((s) => s.time === '10:00')!.candidateBusy === true, 'slots: the same candidate is never double-booked, case-insensitively');
+
+  const past = suggestSlots({ ...base, now: new Date(at('12:00')) }, busy);
+  assert(past[0].time === '12:00', 'slots: times that already passed are not offered', past[0].time);
+
+  const empty = suggestSlots(base, []);
+  assert(empty.every((s) => s.busyInterviewerIds.length === 0), 'slots: with nothing booked, every slot is free');
+  assert(suggestSlots({ ...base, dateJalali: 'nope' }, busy).length === 0, 'slots: an unreadable date offers nothing rather than guessing');
 }
 
 // ---- «·» never touches a number on screen ----

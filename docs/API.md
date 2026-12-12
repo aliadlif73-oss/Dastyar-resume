@@ -316,6 +316,80 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 
 ---
 
+## ۴ب) سند شغلی، فرهنگ سازمان، آموزش و عملکرد (داخل برنامه)
+
+این چهار بخش با نشست کاربر کار می‌کنند و کلید API به آن‌ها دسترسی ندارد.
+
+```http
+GET  /api/org/profile                       → { profile, readiness }
+PUT  /api/org/profile                       → { profile, readiness }     (مدیر/مالک)
+
+PATCH /api/jobs/:id  { "roleDoc": { … } }   → { job }
+
+GET  /api/jobs/:id/questions                → { bank }
+POST /api/jobs/:id/questions                → { question, bank }
+POST /api/jobs/:id/questions/import-kit     → { added, bank }
+PATCH /api/jobs/:id/questions/:questionId   → { question, bank }
+DELETE /api/jobs/:id/questions/:questionId  → { ok, bank }
+
+GET  /api/training                          → { courses, assignments, counts, people }
+GET  /api/training/mine                     → { items }
+
+GET  /api/interviews/free-slots?date=…&durationMin=45&interviewerIds=m1,m2&candidateEmail=…
+                                            → { slots, busy, note }
+
+GET  /api/performance                       → { mine, cycles, templates, people }
+GET  /api/performance/sheets/:id            → { sheet }
+```
+
+### سند شغلی
+
+```json
+PATCH /api/jobs/job_9f2c
+{
+  "roleDoc": {
+    "responsibilities": "مدیریت سرویس‌های پرداخت\nساختن نقشه راه فنی",
+    "requirements": "پنج سال تجربهٔ بک‌اند",
+    "success90": "تحویل نسخهٔ اول سرویس تا روز ۹۰",
+    "reportsTo": "مدیر مهندسی",
+    "teamSize": 4
+  }
+}
+```
+
+سرور `updatedAtISO` و `updatedByName` را خودش می‌گذارد. هر خط، یک مسئولیت است. روی پورتال
+عمومی (`/api/careers/:slug/jobs/:id`) این سند به‌شکل `roleDoc` برمی‌گردد و اگر نوشته نشده
+باشد `null` است — صفحه همان را صادقانه می‌گوید، نه اینکه متن هوش مصنوعی را جای حرف
+کارفرما بگذارد.
+
+### پروفایل سازمان
+
+`PUT /api/org/profile` بدنهٔ کامل پروفایل را می‌گیرد (مأموریت، «چرا این‌جا»، ارزش‌ها با خط
+«در عمل یعنی»، مزایا، مراحل استخدام، `responseDays`). `readiness` می‌گوید چه بخشی ناقص است
+و کدام «ارزش» فقط یک شعار است. پورتال عمومی فقط بخش‌های نوشته‌شده را نشان می‌دهد؛ پروفایل
+خالی اصلاً منتشر نمی‌شود.
+
+### سؤال‌های هر مصاحبه
+
+هر سؤال به **یک مرحله از قیف همین آگهی** تعلق دارد (`stageId`)، با `listen` (چه چیزی
+بشنویم)، `red` (علامت هشدار)، `minutes` و `criterionId` اختیاری. `import-kit` سؤال‌های
+کیت تولیدشده را برای یک مرحله **کپی** می‌کند (نه ارجاع)؛ تغییر معیارهای آگهی فردا، متن
+دیروز را عوض نمی‌کند. کیت مصاحبه (`/api/jobs/:id/interview-kit`) این سؤال‌ها را در
+`ownQuestions` هم برمی‌گرداند.
+
+### تایم خالی برای مصاحبه
+
+`GET /api/interviews/free-slots` برای یک روز شمسی، با مدت جلسه و فهرست مصاحبه‌گران،
+زمان‌های آزاد به وقت تهران را برمی‌گرداند؛ هر زمان `startsAtISO`، `busyInterviewerIds` و
+`candidateBusy` دارد. فقط مصاحبه‌های همین فضای کاری در نظر گرفته می‌شود، تقویم شخصی کسی
+خوانده نمی‌شود و هیچ چیزی نوشته نمی‌شود — انتخاب زمان همچنان با آدم است. زمان‌هایی که
+بخشی از پنل در آن‌ها مشغول است پنهان نمی‌شوند، با برچسب برمی‌گردند.
+
+جزئیات: [`LEARNING.md`](LEARNING.md)، [`PERFORMANCE.md`](PERFORMANCE.md)،
+[`INTERVIEW-KIT.md`](INTERVIEW-KIT.md) و [`CHECKLIST-AUDIT.md`](CHECKLIST-AUDIT.md).
+
+---
+
 ## ۵) کیت مصاحبه (داخل برنامه، نه با کلید API)
 
 ```http

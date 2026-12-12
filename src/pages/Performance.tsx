@@ -172,8 +172,8 @@ export default function Performance() {
                       {cycle.dueJalali ? ` · مهلت ${cycle.dueJalali}` : ''}
                     </p>
                     <p className="text-[11.5px] text-ink-3 mt-1">
-                      {toPersianDigits(cycle.counts.people)} نفر · {toPersianDigits(cycle.counts.draft)} در حال نوشتن ·{' '}
-                      {toPersianDigits(cycle.counts.submitted)} فرستاده‌شده · {toPersianDigits(cycle.counts.acknowledged)} امضاشده
+                      {toPersianDigits(cycle.counts.people)} نفر، {toPersianDigits(cycle.counts.draft)} در حال نوشتن،{' '}
+                      {toPersianDigits(cycle.counts.submitted)} فرستاده‌شده، {toPersianDigits(cycle.counts.acknowledged)} امضاشده
                     </p>
                   </div>
                   <div className="flex items-center gap-2">

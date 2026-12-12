@@ -33,6 +33,7 @@ import { friendlySmsError, isSmsConfigured, normalizeIranMobile, prepareSmsSetti
 import { CHAT_EVENTS, ChatError, chatStatus, prepareChatWebhook, testChat } from '../chat-webhook';
 import { buildSearchBrief } from '../sourcing';
 import { bookInterview, InterviewInputError } from '../interviews';
+import { busyRowOf, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../free-slots';
 import { reminderHours, remindersEnabled, sendInterviewReminders } from '../reminders';
 import { sourcingConnection } from '../platform';
 import { csvSummary, profilesFromCsv } from '../csv-import';
@@ -660,6 +661,60 @@ export function integrationRoutes(): express.Router {
       .filter((row) => row.orgId === org.id).length;
     res.json({ hours: reminderHours(), enabled: remindersEnabled(), dueNow });
   });
+
+  /**
+   * «تایم خالی برای مصاحبه» — which times on this day fit, given who is on the
+   * panel and what is already booked. Read-only: nothing is written, no private
+   * calendar is read, and the answer is a list a human still has to choose from.
+   */
+  r.get(
+    '/interviews/free-slots',
+    h(async (req, res) => {
+      const { org } = ctxOf(req);
+      const dateJalali = str(req.query.date, 20);
+      if (!parseJalali(dateJalali)) return res.status(400).json({ error: 'تاریخ را به شکل ۱۴۰۵/۰۸/۱۲ بفرستید.', field: 'date' });
+      const durationMin = Math.min(480, Math.max(15, Number(req.query.durationMin) || 45));
+      const interviewerIds = String(req.query.interviewerIds || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      const members = db.listMembers(org.id);
+      const unknown = interviewerIds.filter((id) => !members.some((m) => m.id === id));
+      if (unknown.length) return res.status(400).json({ error: 'یکی از مصاحبه‌گرها در این فضای کاری نیست.', field: 'interviewerIds' });
+      const candidateEmail = str(req.query.candidateEmail, 200) || null;
+      // Only scheduled interviews on that day can collide; cancelled ones are free.
+      const dayStart = tehranInstant(dateJalali, '00:00');
+      const dayEnd = tehranInstant(dateJalali, '23:59');
+      const busy = dayStart && dayEnd ? db.listInterviews(org.id).filter((row) => row.status === 'scheduled' && row.startsAtISO >= dayStart && row.startsAtISO <= dayEnd) : [];
+      const slots = suggestSlots(
+        {
+          dateJalali,
+          durationMin,
+          interviewerIds,
+          candidateEmail,
+          from: str(req.query.from, 5) || undefined,
+          to: str(req.query.to, 5) || undefined,
+          stepMin: Number(req.query.stepMin) || undefined,
+        },
+        busy.map(busyRowOf)
+      );
+      res.json({
+        date: dateJalali,
+        durationMin,
+        slots,
+        busy: busy.map((row) => ({
+          id: row.id,
+          time: tehranClock(row.startsAtISO),
+          durationMin: row.durationMin,
+          interviewerNames: row.interviewerNames,
+          candidateName: row.candidateName,
+          title: row.title,
+        })),
+        note: 'زمان‌ها به وقت تهران‌اند و فقط مصاحبه‌های همین فضای کاری را در نظر می‌گیرند؛ تقویم شخصی کسی خوانده نمی‌شود.',
+      });
+    })
+  );
 
   r.post(
     '/interviews',
