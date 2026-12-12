@@ -85,6 +85,18 @@ async function main() {
     const people = await call('POST', `/api/performance/cycles/${cycleId}/people`, A, { people: [{ kind: 'member', id: employeeId }] });
     assert(people.status === 201 && people.json.added === 1, 'the employee joins the cycle, reviewed by the manager', `${people.status} ${people.json?.code}`);
 
+    // A bad row in the middle of a list must not enrol the rows before it: the
+    // request answers 400, so nothing may have been written. A second member is
+    // added for this, so the batch has somebody new to write about.
+    const extraMember = await call('POST', '/api/org/members', A, { name: 'رضا کریمی', email: 'reza@example.com', password: 'Password12345', role: 'member' });
+    const beforeBad = (await call('GET', `/api/performance/cycles/${cycleId}`, A)).json.sheets.length;
+    const badBatch = await call('POST', `/api/performance/cycles/${cycleId}/people`, A, {
+      people: [{ kind: 'member', id: extraMember.json.member.id }, { kind: 'member', id: 'usr_does_not_exist' }],
+    });
+    assert(badBatch.status === 400 && badBatch.json.code === 'UNKNOWN_PERSON', 'a bad person in a batch is refused', `${badBatch.status} ${badBatch.json?.code}`);
+    const afterBad = (await call('GET', `/api/performance/cycles/${cycleId}`, A)).json.sheets.length;
+    assert(afterBad === beforeBad, 'and the refused batch wrote nothing', `${beforeBad} → ${afterBad}`);
+
     const detail = await call('GET', `/api/performance/cycles/${cycleId}`, A);
     const sheet = detail.json.sheets[0];
     assert(Boolean(sheet?.id), 'the sheet exists');

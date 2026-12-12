@@ -400,7 +400,11 @@ export function addSubjects(orgId: string, id: string, actor: { id: string; name
 
   const existing = db.listReviewAnswers(orgId, { cycleId: id });
   const stamp = new Date().toISOString();
-  const created: db.ReviewAnswerRow[] = [];
+
+  // Resolve and validate every person first, then write. Saving inside the
+  // validation loop meant one bad row in the middle of a list left the people
+  // before it in the cycle while the request answered 400.
+  const wanted: { subjectKind: 'hire' | 'member'; subjectId: string; subjectName: string; reviewerKind: 'hire' | 'member'; reviewerId: string; reviewerName: string }[] = [];
   for (const raw of list.slice(0, 200)) {
     const subjectKind = (raw as any)?.kind === 'member' ? 'member' : 'hire';
     const subjectId = String((raw as any)?.id || '');
@@ -427,16 +431,22 @@ export function addSubjects(orgId: string, id: string, actor: { id: string; name
       );
     }
     if (existing.some((a) => a.subjectKind === subjectKind && a.subjectId === subjectId)) continue;
+    if (wanted.some((w) => w.subjectKind === subjectKind && w.subjectId === subjectId)) continue;
+    wanted.push({ subjectKind, subjectId, subjectName, reviewerKind, reviewerId, reviewerName });
+  }
+
+  const created: db.ReviewAnswerRow[] = [];
+  for (const w of wanted) {
     const row: db.ReviewAnswerRow = {
       id: db.uid('rev'),
       orgId,
       cycleId: id,
-      subjectKind,
-      subjectId,
-      subjectName,
-      reviewerKind,
-      reviewerId,
-      reviewerName,
+      subjectKind: w.subjectKind,
+      subjectId: w.subjectId,
+      subjectName: w.subjectName,
+      reviewerKind: w.reviewerKind,
+      reviewerId: w.reviewerId,
+      reviewerName: w.reviewerName,
       status: 'draft',
       answers: template.criteria.map((c) => ({ criterionId: c.id, value: null, note: '' })),
       strengths: '',
@@ -449,7 +459,6 @@ export function addSubjects(orgId: string, id: string, actor: { id: string; name
     };
     db.saveReviewAnswer(row);
     created.push(row);
-    existing.push(row);
   }
   if (!created.length) throw new PerformanceError('همهٔ افراد انتخاب‌شده از قبل در این دوره هستند.', 409, 'ALREADY_ADDED');
   db.logActivity(orgId, actor, 'settings.changed', `${created.length} نفر به دورهٔ ارزیابی «${cycle.name}» اضافه شدند`, {});

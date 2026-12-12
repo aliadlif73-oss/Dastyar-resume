@@ -276,12 +276,21 @@ export function assign(orgId: string, actor: { id: string; name: string }, body:
   const stamp = new Date().toISOString();
   const created: db.TrainingAssignmentRow[] = [];
 
+  // Two passes: check every row, *then* write. Writing inside the validation
+  // loop meant a bad id in the middle of a list left the first people enrolled
+  // while the request answered 400 — a partial save the caller never agreed to.
+  const wanted: { kind: 'hire' | 'member'; personId: string; name: string }[] = [];
   for (const raw of people.slice(0, 200)) {
     const kind = (raw as any)?.kind === 'member' ? 'member' : 'hire';
     const personId = String((raw as any)?.id || '');
     const name = personId ? nameOf(orgId, kind, personId) : null;
     if (!name) throw new LearningError('یکی از افراد انتخاب‌شده در این فضای کاری نیست؛ صفحه را دوباره بارگذاری کنید.', 400, 'UNKNOWN_PERSON');
     if (existing.some((a) => a.personKind === kind && a.personId === personId)) continue;
+    if (wanted.some((w) => w.kind === kind && w.personId === personId)) continue;
+    wanted.push({ kind, personId, name });
+  }
+
+  for (const { kind, personId, name } of wanted) {
     const row: db.TrainingAssignmentRow = {
       id: db.uid('trn'),
       orgId,
