@@ -400,6 +400,11 @@ export function LoginPage() {
         <Button type="submit" size="lg" block loading={loading} iconEnd={ArrowLeft}>
           ورود
         </Button>
+        <div className="text-center">
+          <Link to="/forgot-password" className="text-[13px] font-bold text-brand-ink hover:underline">
+            رمز عبور را فراموش کرده‌ام
+          </Link>
+        </div>
       </form>
       <SsoBox initialEmail={email} />
       <DemoButton />
@@ -529,6 +534,216 @@ export function SignupPage() {
         </p>
       </form>
       <DemoButton />
+    </AuthLayout>
+  );
+}
+
+/**
+ * «رمز عبور را فراموش کرده‌ام» — step 1.
+ *
+ * The page never says whether an account exists: the server answers every
+ * address the same way, and this page repeats that sentence verbatim. When the
+ * server has no mailbox at all, it says so plainly and points at the two other
+ * ways back in (an admin reset, or the command line) instead of pretending.
+ */
+export function ForgotPasswordPage() {
+  useTitle('بازیابی رمز عبور');
+  const [email, setEmail] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const em = email.trim();
+    if (!em) return setError('ایمیل حسابتان را وارد کنید.');
+    setError(null);
+    setCode(null);
+    setLoading(true);
+    try {
+      const res = await api.auth.passwordRequest({ email: em });
+      setSent(res.message);
+    } catch (err: any) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+        if ((err as any).code === 'EMAIL_NOT_CONFIGURED') setCode('EMAIL_NOT_CONFIGURED');
+      } else setError('درخواست انجام نشد؛ دوباره تلاش کنید.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <AuthLayout
+      title="بازیابی رمز عبور"
+      subtitle={
+        <>
+          ایمیل حسابتان را وارد کنید؛ اگر حسابی با آن باشد، لینک تعیین رمز تازه می‌آید. یادتان نیست؟{' '}
+          <Link to="/login" className="font-bold text-brand-ink hover:underline">
+            بازگشت به ورود
+          </Link>
+        </>
+      }
+    >
+      {sent ? (
+        <div className="flex flex-col gap-4">
+          <Callout tone="brand" icon={CheckCircle2}>
+            {sent}
+          </Callout>
+          <p className="text-[13px] text-ink-3 leading-relaxed">
+            لینک فقط یک‌بار کار می‌کند. اگر ایمیل را نمی‌بینید، پوشهٔ هرزنامه را ببینید یا چند دقیقه بعد دوباره درخواست
+            بدهید (درخواست تازه، لینک قبلی را باطل می‌کند).
+          </p>
+          <Button variant="secondary" block onClick={() => setSent(null)}>
+            درخواست دوباره
+          </Button>
+        </div>
+      ) : (
+        <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+          <TextInput
+            label="ایمیل کاری"
+            name="email"
+            type="email"
+            icon={Mail}
+            latin
+            autoComplete="username"
+            autoFocus
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="name@company.ir"
+          />
+          {error && <Callout tone={code === 'EMAIL_NOT_CONFIGURED' ? 'warning' : 'danger'}>{error}</Callout>}
+          <Button type="submit" size="lg" block loading={loading} iconEnd={ArrowLeft}>
+            فرستادن لینک تعیین رمز
+          </Button>
+        </form>
+      )}
+    </AuthLayout>
+  );
+}
+
+/**
+ * «تعیین رمز تازه» — step 3, opened from the letter.
+ *
+ * The token is in the URL, so the page first asks the server what it is (dead,
+ * expired, or whose account) and then lets the person type a password twice.
+ * After success it does NOT sign them in: the sign-in screen asks for the second
+ * factor if the account has one, so a mailbox alone is never a full session.
+ */
+export function ResetPasswordPage() {
+  useTitle('تعیین رمز تازه');
+  const { query } = useLocation();
+  const token = (query.get('token') || '').trim();
+  const [who, setWho] = useState<{ email: string; expiresAtISO: string } | null>(null);
+  const [dead, setDead] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<{ email: string; twoFactorEnabled: boolean } | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!token) {
+      setDead('لینک ناقص است؛ از صفحهٔ ورود یک لینک تازه بخواهید.');
+      return;
+    }
+    let alive = true;
+    api.auth
+      .passwordResetInfo(token)
+      .then((r) => alive && setWho({ email: r.email, expiresAtISO: r.expiresAtISO }))
+      .catch((err) => alive && setDead(err instanceof ApiError ? err.message : 'این لینک معتبر نیست.'));
+    return () => {
+      alive = false;
+    };
+  }, [token]);
+
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (password !== repeat) return setError('دو رمز یکسان نیستند.');
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await api.auth.passwordReset({ token, password });
+      setDone({ email: res.email, twoFactorEnabled: res.twoFactorEnabled });
+    } catch (err: any) {
+      setError(err instanceof ApiError ? err.message : 'ثبت رمز تازه ممکن نشد.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <AuthLayout
+      title="تعیین رمز تازه"
+      subtitle={
+        done ? (
+          'رمز شما عوض شد.'
+        ) : (
+          <>
+            یک رمز تازه برای حسابتان بگذارید.{' '}
+            <Link to="/login" className="font-bold text-brand-ink hover:underline">
+              بازگشت به ورود
+            </Link>
+          </>
+        )
+      }
+    >
+      {done ? (
+        <div className="flex flex-col gap-4">
+          <Callout tone="brand" icon={CheckCircle2}>
+            رمز تازه برای <span className="hv-latin font-semibold">{done.email}</span> ثبت شد. همهٔ نشست‌های قبلی این حساب
+            بسته شد.
+          </Callout>
+          {done.twoFactorEnabled && (
+            <Callout tone="warning" icon={ShieldCheck}>
+              این حساب «ورود دومرحله‌ای» دارد؛ بعد از زدن رمز، کد برنامهٔ احراز هویت هم پرسیده می‌شود.
+            </Callout>
+          )}
+          <Button block size="lg" onClick={() => navigate('/login')} iconEnd={ArrowLeft}>
+            رفتن به صفحهٔ ورود
+          </Button>
+        </div>
+      ) : dead ? (
+        <div className="flex flex-col gap-4">
+          <Callout tone="danger">{dead}</Callout>
+          <Button block variant="secondary" onClick={() => navigate('/forgot-password')}>
+            درخواست لینک تازه
+          </Button>
+        </div>
+      ) : !who ? (
+        <p className="text-[13px] text-ink-3">در حال بررسی لینک…</p>
+      ) : (
+        <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
+          <Callout tone="brand" icon={Mail}>
+            حساب: <span className="hv-latin font-semibold">{who.email}</span>
+          </Callout>
+          <TextInput
+            label="رمز تازه"
+            name="password"
+            type="password"
+            latin
+            autoComplete="new-password"
+            autoFocus
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            hint="حداقل ۸ کاراکتر، ترکیبی از حرف و عدد."
+          />
+          <TextInput
+            label="تکرار رمز تازه"
+            name="repeat"
+            type="password"
+            latin
+            autoComplete="new-password"
+            value={repeat}
+            onChange={(e) => setRepeat(e.target.value)}
+          />
+          {error && <Callout tone="danger">{error}</Callout>}
+          <Button type="submit" size="lg" block loading={loading} iconEnd={ArrowLeft}>
+            ثبت رمز تازه
+          </Button>
+        </form>
+      )}
     </AuthLayout>
   );
 }

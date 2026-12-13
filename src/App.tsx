@@ -7,7 +7,7 @@ import { Toaster } from './components/ui';
 import { AppShell } from './components/layout/AppShell';
 import { HovidaMark } from './components/brand/Logo';
 import Landing from './pages/Landing';
-import { LoginPage, SignupPage } from './pages/Auth';
+import { ForgotPasswordPage, LoginPage, ResetPasswordPage, SignupPage } from './pages/Auth';
 import NotFound from './pages/NotFound';
 import { ErrorBoundary } from './components/layout/ErrorBoundary';
 import { LeaveGuardDialog } from './components/layout/LeaveGuardDialog';
@@ -351,6 +351,11 @@ function Routes() {
       </Suspense>
     );
   }
+  // «رمز را فراموش کرده‌ام» and «تعیین رمز تازه» are public on purpose: the
+  // person who needs them cannot sign in by definition, and a signed-in visitor
+  // may still be helping someone else on a shared machine.
+  if (pathname === '/forgot-password') return <ForgotPasswordPage />;
+  if (pathname === '/reset-password') return <ResetPasswordPage />;
   if (pathname === '/login' || pathname === '/signup') {
     if (status === 'authed') {
       const next = new URLSearchParams(search).get('next');

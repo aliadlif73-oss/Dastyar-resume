@@ -16,6 +16,7 @@ import { aiStatus } from '../ai/provider';
 import { demoAllowed, demoTtlMs, isEnvAdmin, isPlatformAdmin, publicConfig, systemSettings } from '../platform';
 import { createDemoWorkspace } from '../demo-seed';
 import { orgRequiresSso } from './sso';
+import { isEmailConfigured, sendMail } from '../mailer';
 import { publicBrandingOf } from './branding';
 import { h, str } from './util';
 import {
@@ -44,6 +45,16 @@ const passwordCheckFailByUser = new RateLimiter(10, 15 * 60_000);
 // Guessing a 6-digit code: 10 wrong answers per account per 15 minutes leaves
 // room for a person who mistyped twice and is useless for a script (one in 10^6).
 const secondFactorFailByUser = new RateLimiter(10, 15 * 60_000);
+// «رمز را فراموش کرده‌ام»: five letters per address per hour is plenty for a
+// person and useless for anyone trying to flood a mailbox; ten per IP keeps a
+// script from walking an address list.
+const resetRequestByAccount = new RateLimiter(5, 60 * 60_000);
+const resetRequestByIp = new RateLimiter(10, 60 * 60_000);
+// Opening the link and typing a new password: a fat finger may retry, a script
+// may not.
+const resetSubmitByIp = new RateLimiter(20, 60 * 60_000);
+/** How long a «set a new password» link stays valid. */
+const RESET_TTL_MS = 60 * 60_000;
 
 function tooMany(res: express.Response, retryAfterSec: number) {
   res.setHeader('Retry-After', String(retryAfterSec));
@@ -56,6 +67,23 @@ function tooMany(res: express.Response, retryAfterSec: number) {
 /** DISABLE_DEMO=1 on the server, or the switch in /admin › تنظیمات سامانه. */
 export function demoEnabled(): boolean {
   return demoAllowed();
+}
+
+/** The address the reader is already on — no env var needed, no open redirect. */
+function publicBaseUrl(req: express.Request): string {
+  const fixed = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(fixed)) return fixed;
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+/** sara@company.ir → s•••@company.ir — enough to recognise, not enough to leak. */
+function maskEmail(email: string): string {
+  const [name, domain] = email.split('@');
+  if (!domain) return email;
+  const head = name.slice(0, 1);
+  return `${head}${'•'.repeat(Math.max(2, Math.min(4, name.length - 1)))}@${domain}`;
 }
 
 export function authRoutes(): express.Router {
@@ -299,6 +327,152 @@ export function authRoutes(): express.Router {
         if (!(err instanceof TwoFactorError)) throw err;
         res.status(err.status).json({ error: err.message, code: err.code });
       }
+    })
+  );
+
+  /**
+   * «رمز عبور را فراموش کرده‌ام» — step 1: ask for a link.
+   *
+   * The answer is the same sentence whether or not that address has an account:
+   * a login form that says «this e-mail exists» is a free way to enumerate a
+   * customer list. Only a real, non-demo, non-disabled account with a delivery
+   * path gets a letter.
+   */
+  r.post(
+    '/password/request',
+    h(async (req, res) => {
+      const email = str(req.body?.email, 120).toLowerCase();
+      if (!isValidEmail(email)) return res.status(400).json({ error: 'ایمیل معتبر نیست.', field: 'email' });
+      const ip = clientIp(req);
+      const budgetIp = resetRequestByIp.hit(ip);
+      const budgetAccount = resetRequestByAccount.hit(email);
+      if (!budgetIp.ok) return tooMany(res, budgetIp.retryAfterSec);
+      if (!budgetAccount.ok) return tooMany(res, budgetAccount.retryAfterSec);
+
+      const generic = {
+        ok: true as const,
+        message:
+          'اگر حسابی با این ایمیل وجود داشته باشد، لینک تعیین رمز تازه برایش فرستاده شد. صندوق ورودی (و هرزنامه) را ببینید؛ لینک یک ساعت اعتبار دارد.',
+      };
+      const user = db.findUserByEmail(email);
+      const org = user ? db.getOrg(user.orgId) : null;
+      // A demo workspace is deleted in a day and a disabled account was disabled
+      // for a reason: neither gets a way back in through e-mail.
+      if (!user || !org || org.isDemo || user.disabled) return res.json(generic);
+      if (org.suspended) {
+        return res.json({
+          ...generic,
+          // Still no account detail beyond what the person already typed.
+          message:
+            'این فضای کاری معلق است و ورود با رمز ممکن نیست؛ برای بازکردن آن با پشتیبانی هویدا تماس بگیرید.',
+        });
+      }
+      const secrets = db.resolveOrgSecrets(org.id);
+      if (!isEmailConfigured(secrets)) {
+        return res.status(409).json({
+          error:
+            'این سرور هنوز صندوق ایمیل ندارد، پس نمی‌تواند لینک بازیابی بفرستد. ' +
+            'اگر خودتان مدیر سامانه هستید: یک صندوق SMTP در /admin › «کلیدها و اتصال‌ها» ثبت کنید، ' +
+            'یا از مالک/مدیر فضای کاری بخواهید رمز را از «تنظیمات › تیم» بازنشانی کند. ' +
+            'آخرین راه، دستور npm run admin:reset روی سرور است (docs/ACCOUNT-RECOVERY.md).',
+          code: 'EMAIL_NOT_CONFIGURED',
+        });
+      }
+
+      const link = db.createPasswordReset(user.id, org.id, RESET_TTL_MS);
+      const base = publicBaseUrl(req);
+      const url = `${base}/reset-password?token=${encodeURIComponent(link.token)}`;
+      const minutes = Math.round(RESET_TTL_MS / 60_000);
+      try {
+        await sendMail(secrets.email!, {
+          to: user.email,
+          subject: 'تعیین رمز تازهٔ هویدا',
+          text: [
+            `${user.name} عزیز،`,
+            '',
+            'برای حساب شما در هویدا درخواست «رمز را فراموش کرده‌ام» ثبت شد. با این لینک رمز تازه بگذارید:',
+            url,
+            '',
+            `این لینک تا ${minutes} دقیقه کار می‌کند و فقط یک‌بار.`,
+            'اگر این درخواست از شما نبود، هیچ کاری نکنید؛ رمز فعلی شما دست‌نخورده می‌ماند.',
+          ].join('\n'),
+        });
+      } catch (err: any) {
+        // The link is live but the letter never left: say so instead of a lie.
+        db.invalidatePasswordReset(user.id);
+        return res.status(502).json({
+          error: `لینک ساخته شد ولی ایمیل فرستاده نشد: ${err?.message || 'خطای صندوق ایمیل'}`,
+          code: 'EMAIL_SEND_FAILED',
+        });
+      }
+      res.json({ ...generic, expiresAtISO: link.expiresAtISO });
+    })
+  );
+
+  /** Step 2: what the page shows before asking for the new password. */
+  r.get(
+    '/password/reset',
+    h(async (req, res) => {
+      const rec = db.findPasswordReset(str(req.query.token, 200));
+      if (!db.resetTokenUsable(rec)) {
+        return res.status(410).json({
+          error: 'این لینک منقضی شده یا قبلاً استفاده شده است؛ یک لینک تازه بخواهید.',
+          code: 'RESET_LINK_DEAD',
+        });
+      }
+      const user = rec ? db.getUser(rec.userId) : null;
+      if (!user || user.disabled) return res.status(410).json({ error: 'این حساب دیگر فعال نیست.', code: 'RESET_LINK_DEAD' });
+      // Only enough to say «which account is this?» — never the name or the role.
+      res.json({ ok: true, email: maskEmail(user.email), expiresAtISO: new Date(rec!.expiresAt).toISOString() });
+    })
+  );
+
+  /**
+   * Step 3: the new password.
+   *
+   * The token is single-use, and using it closes every session of that account
+   * — including a session a thief may be holding. Signing in afterwards asks for
+   * the second factor if it was on, so a mailbox is never enough by itself for a
+   * 2FA account.
+   */
+  r.post(
+    '/password/reset',
+    h(async (req, res) => {
+      const budget = resetSubmitByIp.hit(clientIp(req));
+      if (!budget.ok) return tooMany(res, budget.retryAfterSec);
+      const token = str(req.body?.token, 200);
+      const rec = db.findPasswordReset(token);
+      if (!db.resetTokenUsable(rec)) {
+        return res.status(410).json({ error: 'این لینک منقضی شده یا قبلاً استفاده شده است؛ یک لینک تازه بخواهید.', code: 'RESET_LINK_DEAD' });
+      }
+      const user = db.getUser(rec!.userId);
+      const org = user ? db.getOrg(user.orgId) : null;
+      if (!user || !org || user.disabled) return res.status(410).json({ error: 'این حساب دیگر فعال نیست.', code: 'RESET_LINK_DEAD' });
+      if (org.suspended) {
+        return res.status(403).json({ error: 'فضای کاری معلق است؛ برای بازکردن آن با پشتیبانی هویدا تماس بگیرید.', code: 'ORG_SUSPENDED' });
+      }
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const weak = passwordProblem(password);
+      if (weak) return res.status(400).json({ error: weak, field: 'password' });
+
+      db.updateUser(user.id, { passwordHash: await hashPassword(password) });
+      db.markPasswordResetUsed(rec!.tokenHash);
+      db.deleteSessionsOfUser(user.id);
+      db.logActivity(org.id, { id: user.id, name: user.name }, 'member.updated', 'رمز خود را با لینک ایمیل تازه کرد');
+      db.appendAudit({
+        actorId: null,
+        actorName: 'لینک ایمیل «رمز را فراموش کرده‌ام»',
+        action: 'recovery.email_reset',
+        target: user.email,
+        detail: 'رمز با لینک یک‌بارمصرف ایمیل عوض شد و همهٔ نشست‌های قبلی بسته شد',
+        ip: clientIp(req),
+      });
+      res.json({
+        ok: true,
+        email: user.email,
+        twoFactorEnabled: Boolean(db.getTwoFactor(user.id)?.enabledAtISO),
+        message: 'رمز تازه ثبت شد. حالا با رمز جدید وارد شوید.',
+      });
     })
   );
 
