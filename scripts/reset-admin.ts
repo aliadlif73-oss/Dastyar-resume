@@ -33,7 +33,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { FsStorage, storage } from '../server/storage';
+import { DATA_DIR, FsStorage, setStorage, storage } from '../server/storage';
 import { hashPassword, passwordProblem } from '../server/auth';
 import * as db from '../server/db';
 
@@ -92,7 +92,6 @@ function parseArgs(): Args {
       usage(1);
     }
   }
-  if (out.dataDir) process.env.DATA_DIR = out.dataDir;
   return out;
 }
 
@@ -124,7 +123,6 @@ async function run() {
   if (!args.list && !args.email) usage(1);
 
   const driver = (process.env.STORAGE_DRIVER || 'fs').trim().toLowerCase();
-  const st = storage();
   if (driver === 'remote') {
     console.error(
       'این ابزار فقط روی ذخیره‌سازی دیسکی کار می‌کند. برای STORAGE_DRIVER=remote (R2) باید فایل\n' +
@@ -133,7 +131,10 @@ async function run() {
     );
     process.exit(2);
   }
-  const dataDir = (st as FsStorage).location;
+  // DATA_DIR is read at import time, so --data-dir has to swap the driver
+  // itself; setting process.env here would silently do nothing.
+  const dataDir = args.dataDir ?? DATA_DIR;
+  setStorage(new FsStorage(dataDir));
   if (!fs.existsSync(dataDir)) {
     console.error(`پوشهٔ داده پیدا نشد: ${dataDir}\nاگر سرور با DATA_DIR دیگری اجرا می‌شود، --data-dir بدهید.`);
     process.exit(2);

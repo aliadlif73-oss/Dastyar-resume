@@ -163,6 +163,22 @@ async function main() {
 
     assert((await call('GET', '/api/auth/me', OLD_OWNER_SESSION)).status === 401, 'every older session of that account is closed by the reset');
     assert((await call('GET', '/api/auth/me', memberToken)).status === 200, 'a teammate is untouched — the tool resets one account, not a workspace');
+
+    // Reading the feed is per person: the owner reading their own notifications
+    // must not clear anyone else's counter (a workspace-wide «seen» would make
+    // the badge meaningless for the rest of the team).
+    await call('POST', '/api/jobs', ownerToken, {
+      departmentId: dept.id,
+      roleTitle: 'کارشناس بازاریابی',
+      understanding: tpl.json.understanding,
+      criteriaSource: 'template',
+    });
+    const memberFeed = (await call('GET', '/api/activity', memberToken)).json;
+    assert(memberFeed.unread >= 1, 'a teammate gets an unread event when the owner acts', String(memberFeed.unread));
+    assert((await call('POST', '/api/activity/seen', ownerToken, {})).status === 200, 'the owner marks their own feed read');
+    assert((await call('GET', '/api/activity', ownerToken)).json.unread === 0, 'and their own counter is zero');
+    assert((await call('GET', '/api/activity', memberToken)).json.unread === memberFeed.unread, 'the teammate counter is untouched — «seen» is per person', String(memberFeed.unread));
+    assert((await call('POST', '/api/activity/seen', memberToken, {})).json.unread === 0, 'the teammate can clear their own counter');
     assert((await call('GET', `/api/jobs/${jobId}`, ownerToken)).status === 200, 'the data is intact: the job from before the outage opens');
     const jobs = await call('GET', '/api/jobs', ownerToken);
     assert(jobs.status === 200 && (jobs.json.items || []).length >= 1, 'the job list is not empty after the reset');
@@ -201,8 +217,12 @@ async function main() {
     const missing = cli(['--email', 'nobody@company.ir'], DATA);
     assert(missing.status === 3 && /حسابی با این ایمیل نیست/.test(missing.out), 'an unknown address is refused, with the exact reason', String(missing.status));
     assert(cli([], DATA).status === 1, 'no arguments prints usage instead of guessing');
-    const noDir = cli(['--email', OWNER], path.join(ROOT, 'does-not-exist'));
-    assert(noDir.status === 2 && /پوشهٔ داده پیدا نشد/.test(noDir.out), 'a wrong DATA_DIR is refused in plain words', String(noDir.status));
+    const noDir = cli(['--email', OWNER, '--data-dir', path.join(ROOT, 'does-not-exist')], DATA);
+    assert(noDir.status === 2 && /پوشهٔ داده پیدا نشد/.test(noDir.out), 'a wrong --data-dir is refused in plain words', String(noDir.status));
+    // --data-dir must actually win over the environment (it used to be ignored:
+    // DATA_DIR is read at import time, so only swapping the driver works).
+    const pointed = cli(['--list', '--data-dir', DATA], path.join(ROOT, 'empty-data'));
+    assert(pointed.status === 0 && pointed.out.includes(OWNER), '--data-dir overrides the environment it was launched with');
 
     // A demo account is deleted in a day; resetting its password is nonsense —
     // and the tool must say so instead of handing out a password for a

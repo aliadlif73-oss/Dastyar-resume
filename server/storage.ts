@@ -549,7 +549,16 @@ export function storage(): Storage {
   return instance;
 }
 
-/** Tests only: swap the driver. */
-export function setStorageForTests(next: Storage | null) {
+/**
+ * Replace the singleton. Two honest callers: the tests, and one-off tools that
+ * must aim at a folder given on the command line (DATA_DIR is read once, at
+ * import time, so an argument cannot change it afterwards).
+ */
+export function setStorage(next: Storage | null) {
   instance = next;
+}
+
+/** Alias kept for the test files that already use the explicit name. */
+export function setStorageForTests(next: Storage | null) {
+  setStorage(next);
 }
