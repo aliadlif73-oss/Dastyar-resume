@@ -302,6 +302,16 @@ export function adminRoutes(): express.Router {
         return res.status(400).json({ error: 'فضای کاری خودتان را نمی‌توانید تعلیق کنید.' });
       }
       const reason = str(req.body?.suspendedReason, 300);
+      // A suspension is the sentence every member of that workspace reads on
+      // their next request; an empty one teaches them nothing. Lifting a
+      // suspension stays free — a reason must never block the way back in.
+      if (req.body.suspended && reason.length < 3) {
+        return res.status(400).json({
+          error: 'برای تعلیق، دلیل را بنویسید؛ همان متن به اعضای آن فضای کاری نشان داده می‌شود.',
+          field: 'suspendedReason',
+          code: 'SUSPEND_REASON',
+        });
+      }
       // Sessions are kept on purpose: the next request of each member is
       // refused with the suspension reason (requireAuth) instead of a vague
       // «session expired», and the session is dropped right then.
