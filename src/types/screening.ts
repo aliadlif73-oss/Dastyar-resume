@@ -204,6 +204,67 @@ export interface JobAccessPayload {
   members: { id: string; name: string; email: string; role: 'owner' | 'admin' | 'member'; isCreator: boolean }[];
 }
 
+/**
+ * The role document. Kept separate from `understanding` on purpose: the AI's
+ * reading must never overwrite the manager's own words, and vice versa.
+ */
+export interface RoleDoc {
+  /** What this person is responsible for, in bullets («هر خط یک مسئولیت»). */
+  responsibilities: string;
+  /** Must-haves a human wrote. */
+  requirements: string;
+  /** «۹۰ روز اول» — what done looks like. */
+  success90: string;
+  /** Who they report to, as the team writes it. */
+  reportsTo: string;
+  /** People on the team, when the manager wants it public. */
+  teamSize: number | null;
+  /** When it was last edited, so «who changed the role» has an answer. */
+  updatedAtISO: string | null;
+  updatedByName: string | null;
+  /**
+   * Every published version, oldest first. Appended (never rewritten) each time
+   * the four human fields change — so «which role document was the candidate
+   * looking at when they applied» has an answer, and a rewrite cannot erase it.
+   */
+  versions?: RoleDocVersion[];
+}
+
+/** How many versions are kept; older ones fall off the front. Shown in the UI. */
+export const ROLE_DOC_VERSION_CAP = 30;
+
+export interface RoleDocVersion {
+  /** 1-based and increasing; the newest version is `versions.length`. */
+  n: number;
+  atISO: string;
+  byName: string | null;
+  responsibilities: string;
+  requirements: string;
+  success90: string;
+  reportsTo: string;
+  teamSize: number | null;
+  /**
+   * «خواندم و تأیید می‌کنم» — who signed *this* text, and when.
+   *
+   * The signature belongs to a version, not to the document: if the role is
+   * rewritten tomorrow, yesterday's signatures stay attached to yesterday's
+   * words and the new text starts unsigned. Nothing here is required to publish
+   * a role or to run a hiring process.
+   */
+  acks?: RoleDocAck[];
+}
+
+/** One person's signature under one version of the role document. */
+export interface RoleDocAck {
+  /** Members of the team (`member`) — a candidate never signs an internal doc. */
+  kind: 'member';
+  id: string;
+  name: string;
+  atISO: string;
+  /** The version that was read; equal to the version this list belongs to. */
+  n: number;
+}
+
 export interface Job {
   id: string;
   orgId: string | null;
@@ -220,6 +281,13 @@ export interface Job {
   criteriaSource: CriteriaSource;
   status: JobStatus;
   analysisStatus: AnalysisStatus;
+  /**
+   * «سند شغلی» — the role written down, not just inferred: what the person owns,
+   * what they must know, what success looks like after 90 days, and where they
+   * sit. The criteria stay the screening rules; this is the human document that
+   * a candidate and a new hire both read.
+   */
+  roleDoc?: RoleDoc;
   /**
    * «نسخهٔ انگلیسی آگهی» — what the bilingual portal shows to an English reader.
    * Empty means the posting is Persian-only and the portal says so; HOVIDA never
@@ -312,6 +380,12 @@ export interface ResumeRecord {
   filePath: string | null;
   fileSize: number | null;
   extractedText: string;
+  /**
+   * «سند شغلی در لحظهٔ درخواست» — the version number the candidate could read
+   * when they applied. Stored as a number, not a copy: the text lives once on the
+   * job, and `roleDoc.versions` still holds that version if it was replaced.
+   */
+  roleDocVersionAtApply?: number | null;
   /** Present when the candidate was added from a sourcing search. */
   source?: ResumeSource | null;
   unjudgeableReason: string | null;
@@ -506,4 +580,51 @@ export interface DraftMessage {
   subject: string;
   body: string;
   engine: AnalysisEngine;
+}
+
+/**
+ * «سؤال‌های هر مصاحبه» — the workspace's own bank, stage by stage.
+ *
+ * The generated kit is a starting point composed from the job's criteria; this is
+ * where HR replaces it with what they actually ask. A question belongs to a
+ * *stage* (not to a title) because the second interview asks different things
+ * than the first, and an interviewer opening the room should see the questions
+ * for that stage, in the order HR wrote them.
+ */
+export interface StageQuestion {
+  id: string;
+  stageId: string;
+  text: string;
+  /** What a strong answer contains — the interviewer listens for these. */
+  listen: string;
+  /** A warning sign. */
+  red: string;
+  /** Minutes this question deserves, so the stage has a length. */
+  minutes: number;
+  /** Id of the job criterion it probes, when it maps to one. */
+  criterionId: string | null;
+  /** Bank questions can be switched off for one opening without being deleted. */
+  enabled: boolean;
+  createdAtISO: string;
+  createdByName: string | null;
+}
+
+/** Everything the stage-question editor needs in one request. */
+export interface StageQuestionBank {
+  questions: StageQuestion[];
+  stages: Array<{ id: string; name: string; kind: string }>;
+  criteria: Array<{ id: string; title: string; weight: number; mustHave: boolean }>;
+  /** Per stage: how many questions and how many minutes they add up to. */
+  totals: Array<{ stageId: string; count: number; minutes: number }>;
+}
+
+/** What the stage-question editor sends. Everything but stage and text is optional. */
+export interface StageQuestionInput {
+  stageId: string;
+  text: string;
+  listen?: string;
+  red?: string;
+  minutes?: number;
+  criterionId?: string | null;
+  enabled?: boolean;
 }

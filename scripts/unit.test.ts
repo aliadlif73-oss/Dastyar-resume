@@ -9,7 +9,7 @@ import { matchesSearch, normalizeForSearch, normalizePersianText } from '../src/
 import { faRelative } from '../src/lib/format';
 import { assemblePageText, restoreZwnj, type PdfTextItem } from '../src/lib/pdfLayout';
 import { blindLabel, maskText, redactRecord } from '../server/blind';
-import { bankSummary, matchPacksByCriteria, matchRole } from '../server/interview-kit';
+import { bankSummary, buildInterviewKit, matchPacksByCriteria, matchRole } from '../server/interview-kit';
 import { buildTeamReport } from '../server/team-report';
 import { COST_KINDS, byKind, normalizeAssumption, readAssumptionInput, readCostInput } from '../server/costs';
 import { ASSESSMENT_TEMPLATES, QUESTION_COUNT, TEMPLATE_COUNT, templateById } from '../server/assessment-bank';
@@ -20,7 +20,15 @@ import crypto from 'crypto';
 import { base32Decode, base32Encode, generateRecoveryCodes, generateSecret, hashRecoveryCode, hotp, otpauthUrl, secondsLeft, stepAt, verifyTotp } from '../server/totp';
 import fs from 'fs';
 import path from 'path';
-import type { JobUnderstanding } from '../src/types/screening';
+import type { JobUnderstanding, StageQuestion } from '../src/types/screening';
+import { daysBetween, rolePromiseOf, scoreOf } from '../server/performance';
+import { EMPTY_ORG_PROFILE, type OrgProfile } from '../src/types/org-profile';
+import { publicProfileOf, readinessOf } from '../server/org-profile';
+import { bankOf, readQuestionInput, seedFromKit } from '../server/stage-questions';
+import { parseClock, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../server/free-slots';
+import { acknowledgeRoleDoc, ackedCurrentVersion, readRoleDoc, restoreRoleDoc, roleDocEmpty, versionAt } from '../server/role-doc';
+import { mergeApplicantIdentity } from '../server/applicant';
+import { ROLE_DOC_VERSION_CAP, type RoleDoc } from '../src/types/screening';
 
 let failures = 0;
 function assert(cond: boolean, label: string, extra = '') {
@@ -661,6 +669,267 @@ const u: JobUnderstanding = {
   );
   assert(!c.isInCompare('a') && !c.isInCompare('z'), 'compare: signed out, the tray is empty');
   delete (globalThis as any).localStorage;
+}
+
+
+// ---- «مدیریت عملکرد»: نمره فقط از معیار، و امضا فقط توسط دو طرف ----
+{
+  const criteria = [
+    { id: 'c1', title: 'کیفیت', hint: '', type: 'scale' as const, max: 5, options: [], weight: 2 },
+    { id: 'c2', title: 'همکاری', hint: '', type: 'scale' as const, max: 5, options: [], weight: 1 },
+    { id: 'c3', title: 'یادداشت', hint: '', type: 'text' as const, max: 0, options: [], weight: 0 },
+  ];
+  assert(scoreOf([], []) === null, 'performance: no rubric means no score');
+  assert(scoreOf(criteria, []) === null, 'performance: an empty sheet has no score');
+  const weighted = scoreOf(criteria, [
+    { criterionId: 'c1', value: 5, note: 'شاهد' },
+    { criterionId: 'c2', value: 2, note: 'کمتر از سقف' },
+    { criterionId: 'c3', value: 'متن آزاد', note: '' },
+  ]);
+  // (100×2 + 40×1) / 3 = 80 — normalised to 0–100, and the text answer never becomes a number.
+  assert(weighted === 80, 'performance: score is the weighted mean of scale answers only', String(weighted));
+  const partial = scoreOf(criteria, [{ criterionId: 'c1', value: 4, note: '' }]);
+  assert(partial === 80, 'performance: unanswered scales are not counted as zero', String(partial));
+}
+
+// ---- «پروفایل سازمان»: ارزش بی‌«در عمل» یک شعار است، و بخش خالی منتشر نمی‌شود ----
+{
+  const empty = EMPTY_ORG_PROFILE;
+  const r0 = readinessOf(empty);
+  assert(r0.percent === 0 && r0.sloganValues.length === 0, 'profile: an empty profile is 0٪, without inventing a slogan');
+
+  const profile: OrgProfile = {
+    ...empty,
+    mission: 'ما نرم‌افزار پرداخت برای فروشگاه‌های کوچک می‌سازیم و آن را ساده نگه می‌داریم.',
+    whyUs: '',
+    values: [
+      { id: 'v1', title: 'شفافیت', statement: 'اعداد را همه می‌بینند', inPractice: 'داشبورد درآمد در جلسهٔ هفتگی' },
+      { id: 'v2', title: 'مالکیت', statement: 'هر کار یک صاحب دارد', inPractice: '' },
+    ],
+    benefits: ['بیمهٔ تکمیلی', 'دورکاری', 'بودجهٔ آموزش'],
+    process: [
+      { id: 'p1', title: 'گفت‌وگوی اول', duration: '۳۰ دقیقه', detail: 'با منابع انسانی' },
+      { id: 'p2', title: 'مصاحبهٔ فنی', duration: '۶۰ دقیقه', detail: 'با سرپرست تیم' },
+    ],
+    responseDays: 5,
+  };
+  const r = readinessOf(profile);
+  assert(r.mission && r.values && r.benefits && r.process && !r.whyUs, 'profile: readiness names exactly the missing sections');
+  assert(r.sloganValues.length === 1 && r.sloganValues[0] === 'مالکیت', 'profile: a value with no «در عمل» is flagged as a slogan', r.sloganValues.join(','));
+  const pub = publicProfileOf(profile);
+  assert(pub.filled && pub.values.length === 2 && pub.benefits[0] === 'بیمهٔ تکمیلی' && pub.process.length === 2, 'profile: the public view carries what was written');
+  assert(!publicProfileOf(empty).filled, 'profile: an empty profile is not published at all');
+  assert(publicProfileOf(null).values.length === 0, 'profile: a missing profile has no invented values');
+}
+
+// ---- «سؤال‌های هر مصاحبه»: مرحله باید از خود آگهی باشد، و ویرایش یک‌فیلدی بقیه را نمی‌خورد ----
+{
+  const job = { id: 'j1', roleTitle: 'کارشناس فروش', understanding: u } as any;
+  const ok = readQuestionInput(job, { stageId: 'stage_interview', text: 'یک مذاکرهٔ سخت را بگویید.', minutes: 99 });
+  assert(ok.minutes === 30, 'questions: a 99-minute question is capped at 30', String(ok.minutes));
+  assert(ok.criterionId === null && ok.enabled === true, 'questions: defaults are «no criterion» and enabled');
+  assert(readQuestionInput(job, { stageId: 'stage_screening', text: 'یک سؤال معتبر دیگر', criterionId: 'nope' }).criterionId === null, 'questions: a criterion that does not exist is dropped, the question stays');
+
+  const caught = (body: any) => {
+    try {
+      readQuestionInput(job, body);
+      return null;
+    } catch (e: any) {
+      return e.code;
+    }
+  };
+  assert(caught({ stageId: 'nope', text: 'این یک سؤال با متن کافی است' }) === 'UNKNOWN_STAGE', 'questions: a stage from another board is refused');
+  assert(caught({ stageId: 'stage_interview', text: 'کوتاه' }) === 'TEXT_TOO_SHORT', 'questions: an eight-character question is refused');
+
+  const rows: StageQuestion[] = [
+    { id: 'q1', stageId: 'stage_interview', text: 'اول', listen: '', red: '', minutes: 5, criterionId: null, enabled: true, createdAtISO: '2026-01-01T00:00:00.000Z', createdByName: 'الف' },
+    { id: 'q2', stageId: 'stage_interview', text: 'دوم', listen: '', red: '', minutes: 7, criterionId: null, enabled: false, createdAtISO: '2026-01-02T00:00:00.000Z', createdByName: 'ب' },
+  ];
+  const bank = bankOf('org', job, rows);
+  const total = bank.totals.find((t) => t.stageId === 'stage_interview')!;
+  assert(total.count === 1 && total.minutes === 5, 'questions: a switched-off question does not count toward the stage length');
+  assert(bank.stages.length === (job.understanding ? 6 : 0) && bank.criteria.length === 2, 'questions: the editor gets the job\'s own stages and criteria');
+
+  const seeded = seedFromKit(job, 'stage_interview', 'الف', '2026-01-01T00:00:00.000Z', () => 'sq_x', buildInterviewKit({ org: {} as any, job, candidate: null }));
+  assert(seeded.length > 0 && seeded.every((q) => q.stageId === 'stage_interview' && q.text.length >= 8), 'questions: the kit seeds real questions into the chosen stage', String(seeded.length));
+  assert(seeded.length <= 20, 'questions: an import never dumps an unbounded list into one stage');
+}
+
+// ---- «سند شغلی» و «کیت مصاحبه»: سؤال‌های خودی، به‌ترتیب، در کنار پیشنهادها ----
+{
+  const job = { id: 'j1', roleTitle: 'کارشناس فروش', departmentName: 'فروش', understanding: u } as any;
+  const kit = buildInterviewKit({ org: {} as any, job, candidate: null });
+  assert(kit.sections.length >= 3 && kit.durationMin > 0, 'kit: still composed and timed as before');
+  assert(kit.ownQuestions === undefined, 'kit: the builder itself knows nothing about the workspace bank (the route attaches it)');
+}
+
+
+// ---- «تایم خالی»: تداخل مصاحبه‌گر و کارجو، و مرزهای روز کاری ----
+{
+  const day = '۱۴۰۵/۰۸/۱۲';
+  const at = (t: string) => tehranInstant(day, t)!;
+  assert(at('09:00').endsWith('05:30:00.000Z'), 'slots: 09:00 Tehran is 05:30Z', at('09:00'));
+  assert(tehranClock(at('10:30')) === '10:30', 'slots: the clock round-trips in Tehran time', tehranClock(at('10:30')));
+  assert(parseClock('۱۰:۳۰')?.h === 10 && parseClock('9:05')?.m === 5, 'slots: Persian and plain digits both parse');
+  assert(parseClock('25:00') === null && parseJalali('۱۴۰۵/۱۳/۰۱') === null, 'slots: an impossible clock or month is refused');
+
+  const busy = [
+    { id: 'i1', startsAtISO: at('10:00'), durationMin: 45, interviewerIds: ['m1'], candidateEmail: 'a@b.c', jobTitle: '', candidateName: '', title: 'اول' },
+    { id: 'i2', startsAtISO: at('14:00'), durationMin: 60, interviewerIds: ['m2'], candidateEmail: null, jobTitle: '', candidateName: '', title: 'دوم' },
+  ];
+  const now = new Date(at('08:00'));
+  const base = { dateJalali: day, durationMin: 30, interviewerIds: ['m1'], from: '09:00', to: '18:00', stepMin: 30, now };
+
+  const slots = suggestSlots(base, busy);
+  const find = (t: string) => slots.find((s) => s.time === t)!;
+  assert(slots.length > 10 && slots[0].time === '09:00', 'slots: the day starts at 09:00 and offers the whole window');
+  assert(find('09:30').busyInterviewerIds.length === 0, 'slots: 09:30–10:00 ends exactly when the other starts — not a conflict');
+  assert(find('10:00').busyInterviewerIds.includes('m1'), 'slots: the booked half hour is marked for that interviewer');
+  assert(find('10:30').busyInterviewerIds.includes('m1'), 'slots: 10:30 still overlaps a 10:00+45 session');
+  assert(find('11:00').busyInterviewerIds.length === 0, 'slots: 11:00 is free again');
+  assert(find('17:30') !== undefined, 'slots: a session that ends exactly at 18:00 is still inside the day');
+  const longSlots = suggestSlots({ ...base, durationMin: 45 }, busy);
+  assert(longSlots.find((s) => s.time === '17:30') === undefined && longSlots.find((s) => s.time === '17:00') !== undefined, 'slots: a session that would end after 18:00 is not offered');
+  assert(find('10:00').candidateBusy === false, 'slots: the candidate is only marked when their e-mail matches');
+
+  const otherPanel = suggestSlots({ ...base, interviewerIds: ['m2'] }, busy);
+  assert(otherPanel.find((s) => s.time === '10:00')!.busyInterviewerIds.length === 0, 'slots: another interviewer is free at the same time');
+  assert(otherPanel.find((s) => s.time === '14:00')!.busyInterviewerIds.includes('m2'), 'slots: the second conflict is that interviewer\'s own');
+
+  const withCandidate = suggestSlots({ ...base, candidateEmail: 'A@B.C' }, busy);
+  assert(withCandidate.find((s) => s.time === '10:00')!.candidateBusy === true, 'slots: the same candidate is never double-booked, case-insensitively');
+
+  const past = suggestSlots({ ...base, now: new Date(at('12:00')) }, busy);
+  assert(past[0].time === '12:00', 'slots: times that already passed are not offered', past[0].time);
+
+  const empty = suggestSlots(base, []);
+  assert(empty.every((s) => s.busyInterviewerIds.length === 0), 'slots: with nothing booked, every slot is free');
+  assert(suggestSlots({ ...base, dateJalali: 'nope' }, busy).length === 0, 'slots: an unreadable date offers nothing rather than guessing');
+  assert(suggestSlots({ ...base, from: '16:00', to: '10:00' }, busy).length === 0, 'slots: a window that ends before it starts offers nothing (not a falsely «full» day)');
+  assert(suggestSlots({ ...base, from: '13:00', to: '13:00' }, busy).length === 0, 'slots: an empty window is empty, not a loop');
+}
+
+
+// ---- «سند شغلی»: نسخه فقط با تغییر واقعی، و نسخهٔ زمان درخواست ----
+{
+  const actor = { id: 'u1', name: 'مدیر' };
+  const empty = { responsibilities: '', requirements: '', success90: '', reportsTo: '', teamSize: null };
+  const v1 = readRoleDoc({ ...empty, responsibilities: 'مدیریت تیم' }, actor, null, '2026-01-01T00:00:00.000Z');
+  assert(v1.versions?.length === 1 && v1.versions[0].n === 1, 'role doc: the first save creates version 1');
+  assert(v1.versions![0].responsibilities === 'مدیریت تیم', 'role doc: the version keeps the text as written');
+
+  const same = readRoleDoc({ ...empty, responsibilities: 'مدیریت تیم' }, { id: 'u2', name: 'همکار' }, v1, '2026-01-02T00:00:00.000Z');
+  assert(same.versions?.length === 1, 'role doc: saving identical text does not invent a version');
+  assert(same.updatedByName === 'همکار', 'role doc: attribution still moves to the last editor');
+
+  const v2 = readRoleDoc({ ...empty, responsibilities: 'مدیریت تیم', success90: 'تحویل نسخهٔ اول' }, actor, same, '2026-01-03T00:00:00.000Z');
+  assert(v2.versions?.length === 2 && v2.versions[1].n === 2, 'role doc: a real change appends version 2');
+  assert(v2.versions![0].responsibilities === 'مدیریت تیم' && v2.versions![0].success90 === '', 'role doc: the old version is not rewritten');
+
+  // «کارجو این را چه زمانی دید» — the version in force at an instant.
+  const atApply = versionAt(v2, '2026-01-02T12:00:00.000Z');
+  assert(atApply?.n === 1 && atApply.responsibilities === 'مدیریت تیم', 'role doc: an application two days ago points at version 1', String(atApply?.n));
+  assert(versionAt(v2, '2026-02-01T00:00:00.000Z')?.n === 2, 'role doc: later applications point at version 2');
+  assert(versionAt(null, '2026-02-01T00:00:00.000Z') === null, 'role doc: no document, no version');
+
+  // The cap holds, and it is the oldest that fall off.
+  let doc = v1;
+  for (let i = 0; i < 45; i++) {
+    doc = readRoleDoc({ ...empty, responsibilities: `متن ${i}` }, actor, doc, `2026-02-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`);
+  }
+  assert(doc.versions!.length === ROLE_DOC_VERSION_CAP, 'role doc: history is capped', String(doc.versions!.length));
+  assert(doc.versions![doc.versions!.length - 1].responsibilities === 'متن 44', 'role doc: the newest version survives the cap');
+  const blank: RoleDoc = { ...empty, updatedAtISO: null, updatedByName: null };
+  assert(roleDocEmpty(blank) && !roleDocEmpty(v2), 'role doc: «empty» means nothing a candidate could read');
+
+  // «بازگرداندن» copies forward: v1's text comes back as v3, v2 stays in history.
+  const restored = restoreRoleDoc(v2, 1, { id: 'u3', name: 'مالک' }, '2026-01-04T00:00:00.000Z')!;
+  assert(restored.responsibilities === 'مدیریت تیم' && restored.success90 === '', 'role doc: restore brings back the old text');
+  assert(restored.versions!.length === 3 && restored.versions![2].n === 3, 'role doc: restore appends a version instead of rewinding', String(restored.versions!.length));
+  assert(restored.versions![1].n === 2 && restored.versions![1].success90 === 'تحویل نسخهٔ اول', 'role doc: the version that was replaced stays in history');
+  assert(restored.updatedByName === 'مالک', 'role doc: the restore is attributed to whoever restored it');
+  assert(restoreRoleDoc(v2, 99, actor) === null, 'role doc: an unknown version is refused, not guessed');
+  assert(restoreRoleDoc(null, 1, actor) === null, 'role doc: restoring with no document is a no-op');
+  assert(restoreRoleDoc(v2, 1, actor, '2026-01-05T00:00:00.000Z')!.versions!.length === 3, 'role doc: restoring the same text twice does not add another version');
+}
+
+
+// ---- «خواندم و تأیید می‌کنم»: امضا به نسخه می‌چسبد، نه به سند ----
+{
+  const actor = { id: 'u1', name: 'مریم' };
+  const base = readRoleDoc({ responsibilities: 'مدیریت تیم', teamSize: 3 }, actor, null, '2026-03-01T00:00:00.000Z');
+  assert((base.versions![0].acks || []).length === 0, 'role doc: a new version starts unsigned');
+  assert(ackedCurrentVersion(base, 'u1') === false, 'role doc: nobody has signed it yet');
+
+  const signed = acknowledgeRoleDoc(base, actor, '2026-03-02T00:00:00.000Z')!;
+  assert(ackedCurrentVersion(signed, 'u1'), 'role doc: signing marks the current version as read');
+  assert(signed.versions![0].acks![0].n === 1 && signed.versions![0].acks![0].name === 'مریم', 'role doc: the signature records who signed and which version');
+
+  // Signing twice must not move the timestamp: it is when they actually read it.
+  const again = acknowledgeRoleDoc(signed, actor, '2026-03-05T00:00:00.000Z')!;
+  assert(again.versions![0].acks!.length === 1, 'role doc: one signature per person per version');
+  assert(again.versions![0].acks![0].atISO === '2026-03-02T00:00:00.000Z', 'role doc: re-signing keeps the first timestamp');
+
+  // A colleague has to sign the same version themselves.
+  const both = acknowledgeRoleDoc(again, { id: 'u2', name: 'حسین' }, '2026-03-03T00:00:00.000Z')!;
+  assert(both.versions![0].acks!.length === 2, 'role doc: each person has their own signature');
+
+  // A rewrite starts a fresh list; the old signatures stay under the old words.
+  const rewritten = readRoleDoc({ responsibilities: 'مدیریت تیم و بودجه', teamSize: 3 }, actor, both, '2026-04-01T00:00:00.000Z');
+  assert(rewritten.versions!.length === 2, 'role doc: a rewrite appends a version');
+  assert((rewritten.versions![1].acks || []).length === 0, 'role doc: the new text starts unsigned');
+  assert(ackedCurrentVersion(rewritten, 'u1') === false, 'role doc: yesterday’s signature does not cover today’s text');
+  assert(rewritten.versions![0].acks!.length === 2, 'role doc: the old signatures are not erased');
+
+  // Restoring the old text also produces a new, unsigned version.
+  const restored = restoreRoleDoc(rewritten, 1, actor, '2026-04-02T00:00:00.000Z')!;
+  assert((restored.versions![2].acks || []).length === 0, 'role doc: a restored version starts unsigned too');
+
+  assert(acknowledgeRoleDoc(null, actor) === null, 'role doc: signing with no document is a no-op');
+  assert(acknowledgeRoleDoc({ ...base, versions: [] }, actor) === null, 'role doc: signing a document with no versions is a no-op');
+}
+
+// ---- «هویت کارجو از فرم»: غربال خودکار نام و راه تماس را پاک نمی‌کند ----
+{
+  // The screening rewrites the whole identity block from the file. A file it
+  // could not read to a name used to leave the record blank.
+  const rec: { id: string; candidateName: string | null; contact: { phone: string | null; email: string | null; city: string | null } | null } = {
+    id: 'r1',
+    candidateName: null,
+    contact: { phone: null, email: null, city: null },
+  };
+  mergeApplicantIdentity(rec, { name: 'مینا رضایی', email: 'mina@example.com', phone: '۰۹۱۲۳۴۵۶۷۸۹', city: 'تهران' });
+  assert(rec.candidateName === 'مینا رضایی', 'applicant: the typed name survives screening');
+  assert(rec.contact?.email === 'mina@example.com' && rec.contact?.phone === '۰۹۱۲۳۴۵۶۷۸۹', 'applicant: the typed email and phone survive');
+
+  // A file that *did* yield a contact detail fills only the gap.
+  const half = { id: 'r2', candidateName: 'از فایل', contact: { phone: null, email: 'file@x.io', city: null } };
+  mergeApplicantIdentity(half, { name: 'از فرم', email: '', phone: '۰۹۱۲۰۰۰۰۰۰۰', city: '' });
+  assert(half.candidateName === 'از فرم', 'applicant: the form name wins over the file name');
+  assert(half.contact.email === 'file@x.io', 'applicant: an empty form field keeps what the file found');
+  assert(half.contact.phone === '۰۹۱۲۰۰۰۰۰۰۰', 'applicant: the form phone is used when the file had none');
+
+  // Nothing typed, nothing changed — no invented identity.
+  const blank = { id: 'r3', candidateName: null, contact: null };
+  mergeApplicantIdentity(blank, { name: '  ', email: '', phone: '', city: '' });
+  assert(blank.candidateName === null && blank.contact === null, 'applicant: a blank form leaves the record alone');
+  mergeApplicantIdentity(blank, undefined);
+  assert(blank.candidateName === null, 'applicant: no identity passed is a no-op');
+}
+
+// ---- «۹۰ روز اول» در ارزیابی عملکرد: فقط از سند شغلی خودِ همان استخدام ----
+{
+  // A member was not hired through this workspace: there is no opening to take a
+  // promise from, and we do not invent one from a job title.
+  assert(rolePromiseOf('org_none', 'member', 'u1') === null, 'performance: a member has no role promise to show');
+  assert(rolePromiseOf('org_none', 'hire', 'unknown-resume') === null, 'performance: an unknown hire yields nothing, not a blank promise');
+  // The day count is derived from a real date, and an unreadable date is «unknown».
+  assert(daysBetween('2026-01-01T00:00:00.000Z', '2026-01-31T00:00:00.000Z') === 30, 'performance: the day count is real days');
+  assert(daysBetween('2026-01-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z') === 0, 'performance: a future start date is not a negative history');
+  assert(daysBetween(null, '2026-01-01T00:00:00.000Z') === null, 'performance: no start date, no count');
+  // Calendar days in Tehran: 21:00Z is already the next day in Tehran (00:30).
+  assert(daysBetween('2026-01-01T20:00:00.000Z', '2026-01-01T21:00:00.000Z') === 1, 'performance: the day count follows the Tehran date, not 24-hour blocks');
+  assert(daysBetween('2026-01-01T05:00:00.000Z', '2026-01-01T20:00:00.000Z') === 0, 'performance: one Tehran day is zero days, even across a UTC midnight');
 }
 
 // ---- «·» never touches a number on screen ----

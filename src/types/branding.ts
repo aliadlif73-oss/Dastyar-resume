@@ -95,6 +95,8 @@ export const NAV_KEYS = [
   'automation',
   'video',
   'onboarding',
+  'training',
+  'performance',
   'payroll',
   'talent',
   'reports',

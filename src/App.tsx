@@ -64,6 +64,8 @@ const EeoReport = lazyPage(() => import('./pages/EeoReport'));
 const VideoInterviews = lazyPage(() => import('./pages/VideoInterviews'));
 const Onboarding = lazyPage(() => import('./pages/Onboarding'));
 const Payroll = lazyPage(() => import('./pages/Payroll'));
+const Training = lazyPage(() => import('./pages/Training'));
+const Performance = lazyPage(() => import('./pages/Performance'));
 const Approvals = lazyPage(() => import('./pages/Approvals'));
 const ApplicationStatus = lazyPage(() => import('./pages/ApplicationStatus'));
 const InterviewRoom = lazyPage(() => import('./pages/InterviewRoom'));
@@ -199,6 +201,20 @@ function appPage(pathname: string): React.ReactNode {
   if (pathname === '/app/video') return <VideoInterviews />;
   if (pathname === '/app/onboarding') return <Onboarding />;
   if (pathname === '/app/payroll') return <Payroll />;
+  if (pathname === '/app/training') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <Training />
+      </Suspense>
+    );
+  }
+  if (pathname === '/app/performance') {
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <Performance />
+      </Suspense>
+    );
+  }
   if (pathname === '/app/approvals') return <Approvals />;
   if (pathname === '/app/automation') return <Automation />;
   m = matchPath('/app/talent/:dept', pathname);

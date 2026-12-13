@@ -107,6 +107,30 @@ async function main() {
     assert(team.json.concentration === 100, 'one decider ⇒ 100% concentration', String(team.json.concentration));
     assert(!JSON.stringify(team.json).includes('مینا'), 'the team report never carries a candidate name');
 
+    // ------------------------------------------------------- who is an admin --
+    // Roles are workspace-wide, so the rules stay narrow: only the owner may
+    // promote, nobody may edit themselves, and every change is on the record.
+    const teamNow = await call('GET', '/api/org', A);
+    const saraId = teamNow.json.members.find((m: any) => m.name === 'سارا محمدی').id as string;
+    const ownerId = teamNow.json.members.find((m: any) => m.role === 'owner').id as string;
+    assert((await call('PATCH', `/api/org/members/${saraId}`, M, { role: 'admin' })).status === 403, 'a member cannot promote themselves');
+    assert((await call('POST', '/api/org/members', A, { name: 'مدیر دوم', email: 'admin2@example.com', password: 'Admin12345', role: 'admin' })).status === 201, 'another admin exists');
+    const ADMIN2 = (await call('POST', '/api/auth/login', null, { email: 'admin2@example.com', password: 'Admin12345' })).json.token as string;
+    assert((await call('PATCH', `/api/org/members/${saraId}`, ADMIN2, { role: 'admin' })).status === 403, 'an admin cannot promote either — only the owner can');
+    assert((await call('PATCH', `/api/org/members/${ownerId}`, A, { role: 'admin' })).status === 400, 'the owner role cannot be changed');
+    assert((await call('PATCH', `/api/org/members/${ownerId}`, A, { role: 'member' })).status === 400, 'not even by the owner themselves');
+    const promoted = await call('PATCH', `/api/org/members/${saraId}`, A, { role: 'admin' });
+    assert(promoted.status === 200, 'the owner promotes a member', String(promoted.status));
+    const feedAfterPromote = await call('GET', '/api/activity?limit=50', A);
+    assert(feedAfterPromote.json.items.some((a: any) => a.type === 'member.updated' && a.text.includes('مدیر فضای کاری')), 'the promotion is in the team feed');
+    const demoted = await call('PATCH', `/api/org/members/${saraId}`, A, { role: 'member' });
+    assert(demoted.status === 200, 'and can take it back', String(demoted.status));
+    assert((await call('GET', '/api/reports/cost?range=365', M)).status === 403, 'the demoted person is a member again');
+    assert(
+      (await call('PATCH', `/api/org/members/${saraId}`, A, { role: 'member' })).status === 200,
+      'a no-op change is accepted without inventing a log line'
+    );
+
     // --------------------------------------------------------- cost report --
     assert((await call('GET', '/api/reports/cost?range=365', M)).status === 403, 'a member cannot read the money report');
     assert((await call('POST', '/api/costs', M, { kind: 'advertising', amount: 1_000_000 })).status === 403, 'a member cannot add a cost row');

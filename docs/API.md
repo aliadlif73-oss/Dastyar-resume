@@ -316,6 +316,104 @@ curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/js
 
 ---
 
+## ۴ب) سند شغلی، فرهنگ سازمان، آموزش و عملکرد (داخل برنامه)
+
+این چهار بخش با نشست کاربر کار می‌کنند و کلید API به آن‌ها دسترسی ندارد.
+
+```http
+GET  /api/org/profile                       → { profile, readiness }
+PUT  /api/org/profile                       → { profile, readiness }     (مدیر/مالک)
+
+PATCH /api/jobs/:id  { "roleDoc": { … } }   → { job }
+POST /api/jobs/:id/role-doc/restore  { "n": 2 } → { job }   (مدیر/مالک)
+POST /api/jobs/:id/role-doc/ack                   → { job }   (هر عضو که آگهی را می‌بیند)
+
+GET  /api/jobs/:id/questions                → { bank }
+POST /api/jobs/:id/questions                → { question, bank }
+POST /api/jobs/:id/questions/import-kit     → { added, bank }
+PATCH /api/jobs/:id/questions/:questionId   → { question, bank }
+DELETE /api/jobs/:id/questions/:questionId  → { ok, bank }
+
+GET  /api/training                          → { courses, assignments, counts, people }
+GET  /api/training/mine                     → { items }
+
+GET  /api/interviews/free-slots?date=…&durationMin=45&interviewerIds=m1,m2&candidateEmail=…
+                                            → { slots, busy, note }
+
+GET  /api/performance                       → { mine, cycles, templates, people }
+GET  /api/performance/sheets/:id            → { sheet }
+```
+
+### سند شغلی
+
+```json
+PATCH /api/jobs/job_9f2c
+{
+  "roleDoc": {
+    "responsibilities": "مدیریت سرویس‌های پرداخت\nساختن نقشه راه فنی",
+    "requirements": "پنج سال تجربهٔ بک‌اند",
+    "success90": "تحویل نسخهٔ اول سرویس تا روز ۹۰",
+    "reportsTo": "مدیر مهندسی",
+    "teamSize": 4
+  }
+}
+```
+
+سرور `updatedAtISO` و `updatedByName` را خودش می‌گذارد. هر خط، یک مسئولیت است.
+
+**نسخه‌ها:** در پاسخ، `roleDoc.versions` فهرست نسخه‌های ذخیره‌شده است (`n`، زمان،
+نویسنده و چهار فیلد انسانی). نسخه تازه فقط وقتی ساخته می‌شود که متن واقعاً تغییر کرده
+باشد؛ ذخیرهٔ بی‌تغییر نسخه نمی‌سازد و ۳۰ نسخهٔ آخر نگه داشته می‌شود. روی پروندهٔ کارجو،
+`roleDocVersionAtApply` شمارهٔ نسخه‌ای است که او هنگام درخواست می‌توانست بخواند.
+
+**امضا:** `POST /api/jobs/:id/role-doc/ack` بی‌بدنه است و نسخهٔ **کنونی** را امضا می‌کند؛
+پاسخ `roleDoc.versions[-1].acks = [{ kind: 'member', id, name, atISO, n }]` است. یک نفر در هر
+نسخه یک امضا دارد (کلیک دوباره زمان اول را نگه می‌دارد)، هر متن تازه با `acks` خالی شروع
+می‌شود، و پورتال عمومی هیچ امضایی نمی‌گیرد. سند خالی `409 ROLE_DOC_EMPTY`.
+**ویرایش:** `PATCH /api/jobs/:id` با `roleDoc` فقط برای مدیر/مالک است؛ برای بقیه
+`403 NOT_ALLOWED`.
+
+**بازگرداندن:** `POST /api/jobs/:id/role-doc/restore` با `{ "n": 2 }` متن نسخهٔ ۲ را
+**به‌عنوان نسخهٔ تازه** ثبت می‌کند؛ نسخه‌های بعدی پاک نمی‌شوند، پس تاریخچه همان چیزی است که
+واقعاً رخ داده. نسخهٔ ناموجود `404 VERSION_NOT_FOUND`، شمارهٔ نبوده `400 VERSION_REQUIRED`، و
+برای نقش کمتر از مدیر `403`. بازگرداندن به متنی که همین حالا روی سند است نسخهٔ تازه نمی‌سازد. روی پورتال
+عمومی (`/api/careers/:slug/jobs/:id`) این سند به‌شکل `roleDoc` برمی‌گردد و اگر نوشته نشده
+باشد `null` است — صفحه همان را صادقانه می‌گوید، نه اینکه متن هوش مصنوعی را جای حرف
+کارفرما بگذارد.
+
+### پروفایل سازمان
+
+`PUT /api/org/profile` بدنهٔ کامل پروفایل را می‌گیرد (مأموریت، «چرا این‌جا»، ارزش‌ها با خط
+«در عمل یعنی»، مزایا، مراحل استخدام، `responseDays`). `readiness` می‌گوید چه بخشی ناقص است
+و کدام «ارزش» فقط یک شعار است. پورتال عمومی فقط بخش‌های نوشته‌شده را نشان می‌دهد؛ پروفایل
+خالی اصلاً منتشر نمی‌شود.
+
+### سؤال‌های هر مصاحبه
+
+هر سؤال به **یک مرحله از قیف همین آگهی** تعلق دارد (`stageId`)، با `listen` (چه چیزی
+بشنویم)، `red` (علامت هشدار)، `minutes` و `criterionId` اختیاری. `import-kit` سؤال‌های
+کیت تولیدشده را برای یک مرحله **کپی** می‌کند (نه ارجاع)؛ تغییر معیارهای آگهی فردا، متن
+دیروز را عوض نمی‌کند. کیت مصاحبه (`/api/jobs/:id/interview-kit`) این سؤال‌ها را در
+`ownQuestions` هم برمی‌گرداند.
+
+پاسخ مصاحبه‌گر به همین سؤال‌ها با `POST /api/resumes/:id/feedback` و فیلد
+`questionNotes: [{ questionId, note }]` ثبت می‌شود. سرور فقط سؤال‌های همان آگهی را
+می‌پذیرد، متن سؤال را داخل رکورد **کپی** می‌کند، و پاسخ خالی را ذخیره نمی‌کند. این
+پاسخ‌ها به نمره تبدیل نمی‌شوند.
+
+### تایم خالی برای مصاحبه
+
+`GET /api/interviews/free-slots` برای یک روز شمسی، با مدت جلسه و فهرست مصاحبه‌گران،
+زمان‌های آزاد به وقت تهران را برمی‌گرداند؛ هر زمان `startsAtISO`، `busyInterviewerIds` و
+`candidateBusy` دارد. فقط مصاحبه‌های همین فضای کاری در نظر گرفته می‌شود، تقویم شخصی کسی
+خوانده نمی‌شود و هیچ چیزی نوشته نمی‌شود — انتخاب زمان همچنان با آدم است. زمان‌هایی که
+بخشی از پنل در آن‌ها مشغول است پنهان نمی‌شوند، با برچسب برمی‌گردند.
+
+جزئیات: [`LEARNING.md`](LEARNING.md)، [`PERFORMANCE.md`](PERFORMANCE.md)،
+[`INTERVIEW-KIT.md`](INTERVIEW-KIT.md) و [`CHECKLIST-AUDIT.md`](CHECKLIST-AUDIT.md).
+
+---
+
 ## ۵) کیت مصاحبه (داخل برنامه، نه با کلید API)
 
 ```http

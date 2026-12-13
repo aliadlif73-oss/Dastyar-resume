@@ -7,6 +7,7 @@ import { aiStatus, testConnection } from '../ai/provider';
 import { isEnvAdmin } from '../platform';
 import { h, oneOf, str } from './util';
 import { RetentionError, policyOf, preview, savePolicy, sweep } from '../retention';
+import { ProfileError, readinessOf, saveProfile } from '../org-profile';
 import { randomPassword } from '../scim';
 
 function members(orgId: string, meId: string): TeamMember[] {
@@ -195,7 +196,20 @@ export function orgRoutes(): express.Router {
     if ((target.role === 'admin' || role === 'admin') && user.role !== 'owner') {
       return res.status(403).json({ error: 'فقط مالک فضای کاری می‌تواند مدیران را تعیین یا تغییر دهد.' });
     }
+    // `updateUser` writes through the record `getUser` handed us, so the old role
+    // has to be remembered before the write.
+    const previousRole = target.role;
     db.updateUser(target.id, { role });
+    // Who made whom an admin is the most important line in a team log: a missed
+    // promotion looks like the change never happened.
+    if (role !== previousRole) {
+      db.logActivity(
+        org.id,
+        actorOf(req),
+        'member.updated',
+        role === 'admin' ? `«${target.name}» را مدیر فضای کاری کرد` : `نقش «${target.name}» را به عضو تیم برگرداند`
+      );
+    }
     res.json({ members: members(org.id, user.id) });
   });
 
@@ -283,6 +297,32 @@ export function orgRoutes(): express.Router {
     h(async (_req, res) => {
       const result = await testConnection();
       res.json({ ...result, status: aiStatus() });
+    })
+  );
+
+  // ------------------------------------------------------- «پروفایل سازمان» ---
+  /** Everyone may read what the company says about itself; only admins write it. */
+  r.get(
+    '/org/profile',
+    h(async (req, res) => {
+      const { org } = ctxOf(req);
+      const profile = db.normalizeOrgProfile(org.profile);
+      res.json({ profile, readiness: readinessOf(profile) });
+    })
+  );
+
+  r.put(
+    '/org/profile',
+    requireRole('admin'),
+    h(async (req, res) => {
+      const { org, user } = ctxOf(req);
+      try {
+        const saved = saveProfile(org.id, { id: user.id, name: user.name }, req.body || {});
+        res.json(saved);
+      } catch (err) {
+        if (err instanceof ProfileError) return res.status(err.status).json({ error: err.message, code: err.code });
+        throw err;
+      }
     })
   );
 

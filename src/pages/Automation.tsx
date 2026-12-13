@@ -185,7 +185,15 @@ export default function Automation() {
             <Button onClick={() => run(false)} loading={previewing} variant="secondary">
               <ClipboardCheck className="w-4 h-4" /> پیش‌نمایش
             </Button>
-            <Button onClick={() => run(true)} loading={running}>
+            {/* «اجرای اتوماسیون» موتور قواعد را روی کل فضای کاری به راه می‌اندازد و
+                اگر مدیر قاعدهٔ ارسال خودکار را روشن کرده باشد، بی‌کلیک هم ایمیل می‌فرستد؛
+                پس دکمه سمت سرور هم فقط برای مدیر باز است. عضو صف را تأیید می‌کند. */}
+            <Button
+              onClick={() => run(true)}
+              loading={running}
+              disabled={!isAdmin}
+              title={isAdmin ? undefined : 'ساخت پیشنهاد تازه با قواعد، کار مدیر فضای کاری است؛ شما می‌توانید صف را تأیید کنید.'}
+            >
               <Play className="w-4 h-4" /> اجرای اتوماسیون
             </Button>
           </div>

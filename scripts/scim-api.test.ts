@@ -198,6 +198,32 @@ async function main() {
     const groupWrite = await call('POST', '/scim/v2/Groups', TOKEN, { displayName: 'x' });
     assert(groupWrite.status === 501 && groupWrite.json.scimType === 'notImplemented', 'writing a group is refused honestly', `${groupWrite.status}`);
 
+    // ---------------------------------------- an admin's token cannot undo admins ----
+    // The token an admin (not the owner) issues may not name admins — so it also
+    // may not demote or disable one, or a directory could empty the workspace of
+    // its managers. Re-issue an admin token to prove it.
+    const adminTok = await call('POST', '/api/developer/scim', AD, {});
+    assert(adminTok.status === 201, 'an admin issues their own SCIM token', String(adminTok.status));
+    const ADMIN_TOKEN = adminTok.json.token as string;
+    const bossId = adminByOwnerToken.json.id as string;
+    const demote = await call('PATCH', `/scim/v2/Users/${bossId}`, ADMIN_TOKEN, {
+      Operations: [{ op: 'replace', path: 'roles', value: 'member' }],
+    });
+    assert(demote.status === 403 && demote.json.scimType === 'mutability', 'an admin token cannot demote another admin', `${demote.status}`);
+    const disable = await call('PATCH', `/scim/v2/Users/${bossId}`, ADMIN_TOKEN, {
+      Operations: [{ op: 'replace', path: 'active', value: false }],
+    });
+    assert(disable.status === 403 && disable.json.scimType === 'mutability', 'nor switch another admin off', `${disable.status}`);
+    const stillAdmin = await call('GET', `/scim/v2/Users/${bossId}`, ADMIN_TOKEN);
+    assert(stillAdmin.json.roles[0].value === 'admin' && stillAdmin.json.active === true, 'the admin is untouched');
+    // A fresh ordinary member, so the deactivated state the restart checks below
+    // still refers to the same person.
+    const nina = await call('POST', '/scim/v2/Users', ADMIN_TOKEN, { userName: 'nina@example.com', name: { formatted: 'نینا' } });
+    const memberByAdmin = await call('PATCH', `/scim/v2/Users/${nina.json.id}`, ADMIN_TOKEN, {
+      Operations: [{ op: 'replace', path: 'active', value: false }],
+    });
+    assert(memberByAdmin.status === 200 && memberByAdmin.json.active === false, 'an admin token still manages ordinary members', `${memberByAdmin.status}`);
+
     // ------------------------------------------------------------- revocation ----
     await call('DELETE', '/api/developer/scim', A);
     assert((await call('GET', '/scim/v2/Users', TOKEN)).status === 401, 'a revoked token stops working at once');

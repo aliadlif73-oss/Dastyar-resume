@@ -12,6 +12,7 @@ import type { Request } from 'express';
 import * as db from '../db';
 import { ctxOf, requireRole, signedVideoUrl, verifyVideoSignature } from '../auth';
 import { blockedByBlind } from '../blind';
+import { blockedByJobId, blockedByResume, canSeeResumeId } from '../job-access';
 import { h, str } from './util';
 import {
   MAX_ANSWER_BYTES,
@@ -39,6 +40,16 @@ function originOf(req: Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
   return `${proto}://${host}`;
+}
+
+/**
+ * A video invite is a link to one candidate. If the candidate's opening was
+ * not shared with this person, neither the invite nor the take is.
+ */
+function blockedByInvite(req: express.Request, res: express.Response, id: string): boolean {
+  const row = db.getVideoInvite(ctxOf(req).org.id, id);
+  if (!row) return false;
+  return row.resumeId ? blockedByResume(req, res, db.getResume(ctxOf(req).org.id, row.resumeId)) : false;
 }
 
 function fail(res: express.Response, err: unknown) {
@@ -181,10 +192,12 @@ export function videoRoutes() {
       const { org } = ctxOf(req);
       const jobFilter = str(req.query.jobId, 80);
       const resumeFilter = str(req.query.resumeId, 80);
-      const invites = db.listVideoInvites(org.id, {
-        ...(jobFilter ? { jobId: jobFilter } : {}),
-        ...(resumeFilter ? { resumeId: resumeFilter } : {}),
-      });
+      const invites = db
+        .listVideoInvites(org.id, {
+          ...(jobFilter ? { jobId: jobFilter } : {}),
+          ...(resumeFilter ? { resumeId: resumeFilter } : {}),
+        })
+        .filter((row) => canSeeResumeId(org.id, ctxOf(req).user, row.resumeId));
       const jobs = db
         .listJobs(org.id)
         .map((j) => {
@@ -213,6 +226,7 @@ export function videoRoutes() {
       const jobId = str(req.query.jobId, 80);
       if (!jobId) return res.status(400).json({ error: 'فرصت شغلی را مشخص کنید.' });
       if (!db.getJob(org.id, jobId)) return res.status(404).json({ error: 'فرصت شغلی پیدا نشد.' });
+      if (blockedByJobId(req, res, jobId)) return;
       res.json({ settings: settingsOf(org.id, jobId) });
     })
   );
@@ -251,6 +265,7 @@ export function videoRoutes() {
     '/video/invites',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (req.body?.resumeId && blockedByResume(req, res, db.getResume(org.id, str(req.body.resumeId, 80)))) return;
       if (blockedByBlind(org, res)) return;
       try {
         const row = createInvite(org.id, user, { resumeId: req.body?.resumeId, jobId: req.body?.jobId });
@@ -281,6 +296,7 @@ export function videoRoutes() {
     '/video/invites/:id/cancel',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByInvite(req, res, str(req.params.id, 80))) return;
       try {
         const row = cancel(org.id, str(req.params.id, 80), user);
         res.json({ invite: viewOf(row, originOf(req)) });
@@ -294,6 +310,7 @@ export function videoRoutes() {
     '/video/invites/:id/review',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByInvite(req, res, str(req.params.id, 80))) return;
       try {
         const row = review(org.id, str(req.params.id, 80), { rating: req.body?.rating, note: req.body?.note }, user);
         res.json({ invite: viewOf(row, originOf(req)) });
@@ -308,6 +325,7 @@ export function videoRoutes() {
     requireRole('admin'),
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByInvite(req, res, str(req.params.id, 80))) return;
       const ok = await remove(org.id, str(req.params.id, 80), user);
       if (!ok) return res.status(404).json({ error: 'این دعوت پیدا نشد.' });
       res.status(204).end();
@@ -319,6 +337,7 @@ export function videoRoutes() {
     '/video/invites/:id/viewed',
     h(async (req, res) => {
       const { org } = ctxOf(req);
+      if (blockedByInvite(req, res, str(req.params.id, 80))) return;
       const row = db.getVideoInvite(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'این مصاحبه پیدا نشد.' });
       const next = markViewed(row);
@@ -334,6 +353,7 @@ export function videoRoutes() {
     '/video/invites/:id/answer/:questionId',
     h(async (req, res) => {
       const { org } = ctxOf(req);
+      if (blockedByInvite(req, res, str(req.params.id, 80))) return;
       const row = db.getVideoInvite(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'این مصاحبه پیدا نشد.' });
       const questionId = str(req.params.questionId, 40);

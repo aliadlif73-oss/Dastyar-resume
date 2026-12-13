@@ -15,7 +15,11 @@ import type {
   ResumePage,
   ResumeQuery,
   ResumeRecord,
+  RoleDoc,
   ScreeningAnswers,
+  StageQuestion,
+  StageQuestionBank,
+  StageQuestionInput,
 } from '../types/screening';
 import type { BrandingPayload, OrgBranding } from '../types/branding';
 import type { PublicReference, ReferenceAnswerInput, ReferenceCase, Referee } from '../types/references';
@@ -132,6 +136,16 @@ import type {
   SourcingProfile,
   SourcingSearch,
 } from '../types/integrations';
+import type { OrgProfile, ProfileReadiness } from '../types/org-profile';
+import type { TrainingAssignment, TrainingCourse, TrainingCourseInput, TrainingOverview } from '../types/learning';
+import type {
+  ReviewCriterion,
+  ReviewCycle,
+  ReviewCycleStatus,
+  ReviewOverview,
+  ReviewSheet,
+  ReviewTemplate,
+} from '../types/performance';
 import type {
   AdminMe,
   ConnectionsHealth,
@@ -245,6 +259,11 @@ export interface RequestOptions {
   anonymous?: boolean;
   /** Binary upload (backup restore) instead of a JSON body. */
   rawBody?: Blob;
+  /**
+   * A write that is safe from a read-only «نشست پشتیبانی» — it changes only the
+   * reader's own view (marking the feed as read). Everything else stays read-only.
+   */
+  allowInSupport?: boolean;
 }
 
 async function request<T>(method: string, url: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
@@ -285,6 +304,10 @@ async function request<T>(method: string, url: string, body?: unknown, opts: Req
   if (!res.ok) {
     // Only a rejection of the *current* session signs the tab out: a late 401
     // for a token that a fresh login has since replaced must not wipe it.
+    // A read-only support session gets one plain sentence, not a scary sign-out.
+    if (res.status === 403 && (data as any)?.code === 'SUPPORT_READ_ONLY' && !opts.allowInSupport) {
+      throw new ApiError((data as any)?.error || 'نشست پشتیبانی فقط برای بررسی است.', res.status, data);
+    }
     if (res.status === 401 && token && token === getToken()) {
       window.dispatchEvent(
         new CustomEvent(UNAUTHORIZED_EVENT, { detail: { code: (data as any)?.code ?? null, message: (data as any)?.error ?? null } })
@@ -366,6 +389,11 @@ export const api = {
   },
   org: {
     get: () => get<{ org: OrgPublic; members: TeamMember[] }>('/api/org'),
+    /** «پروفایل سازمان» — what the company says about itself, in its own words. */
+    profile: {
+      get: () => get<{ profile: OrgProfile; readiness: ProfileReadiness }>('/api/org/profile'),
+      save: (b: Partial<OrgProfile>) => put<{ profile: OrgProfile; readiness: ProfileReadiness }>('/api/org/profile', b),
+    },
     update: (b: {
       name?: string;
       messageSignature?: string;
@@ -428,11 +456,33 @@ export const api = {
     /** «دسترسی به این آگهی» — admins only. */
     setAccess: (id: string, b: { accessMode: JobAccessMode; allowedUserIds: string[] }) =>
       put<{ job: Job; access: JobAccessPayload }>(`/api/jobs/${id}/access`, b),
+    /**
+     * «سؤال‌های هر مصاحبه» — the workspace's own bank for this opening.
+     * `importKit` copies the generated kit into the bank for one stage; what is
+     * copied stays put even if the job's criteria change later.
+     */
+    questions: {
+      list: (id: string) => get<{ bank: StageQuestionBank }>(`/api/jobs/${id}/questions`),
+      add: (id: string, b: Partial<StageQuestionInput> & { stageId: string; text: string }) =>
+        post<{ question: StageQuestion; bank: StageQuestionBank }>(`/api/jobs/${id}/questions`, b),
+      update: (id: string, questionId: string, b: Partial<StageQuestionInput>) =>
+        patch<{ question: StageQuestion; bank: StageQuestionBank }>(`/api/jobs/${id}/questions/${questionId}`, b),
+      remove: (id: string, questionId: string) => del<{ ok: boolean; bank: StageQuestionBank }>(`/api/jobs/${id}/questions/${questionId}`),
+      importKit: (id: string, stageId: string) =>
+        post<{ added: number; bank: StageQuestionBank }>(`/api/jobs/${id}/questions/import-kit`, { stageId }),
+    },
     /** «کیت مصاحبه» — composed from the job's criteria, plus this candidate's résumé. */
     interviewKit: (id: string, resumeId?: string) =>
       get<{ kit: InterviewKit }>(`/api/jobs/${id}/interview-kit${resumeId ? `?resumeId=${encodeURIComponent(resumeId)}` : ''}`),
-    update: (id: string, b: Partial<JobInput> & { status?: Job['status']; applyBy?: string; titleEn?: string; descriptionEn?: string; accessMode?: JobAccessMode; allowedUserIds?: string[] }) =>
+    update: (id: string, b: Partial<JobInput> & { status?: Job['status']; applyBy?: string; titleEn?: string; descriptionEn?: string; accessMode?: JobAccessMode; allowedUserIds?: string[]; roleDoc?: Partial<Omit<RoleDoc, 'updatedAtISO' | 'updatedByName'>> }) =>
       patch<{ job: Job }>(`/api/jobs/${id}`, b),
+    /**
+     * «بازگرداندن نسخهٔ قبلی سند شغلی» — the old text is copied forward into a
+     * new version; the history is never rewritten.
+     */
+    restoreRoleDoc: (id: string, n: number) => post<{ job: Job }>(`/api/jobs/${id}/role-doc/restore`, { n }),
+    /** «خواندم و تأیید می‌کنم» — signs the version that is current right now. */
+    ackRoleDoc: (id: string) => post<{ job: Job }>(`/api/jobs/${id}/role-doc/ack`, {}),
     remove: (id: string) => del<{ ok: boolean }>(`/api/jobs/${id}`),
     analysis: (id: string, state: 'start' | 'cancel', opts?: RequestOptions) =>
       post<{ job: Job }>(`/api/jobs/${id}/analysis`, { state }, opts),
@@ -563,6 +613,8 @@ export const api = {
       interviewId?: string | null;
       recommendation: InterviewFeedback['recommendation'];
       criteria: Array<{ criterionId: string; score: number; note: string }>;
+      /** «پاسخ سؤال‌های خود سازمان» — the question text is copied by the server. */
+      questionNotes?: Array<{ questionId: string; note: string }>;
       notes: string;
     }) => post<{ summary: ScorecardSummary; mine: InterviewFeedback }>(`/api/resumes/${id}/feedback`, b),
   },
@@ -624,6 +676,32 @@ export const api = {
       sendInvite: boolean;
     }) => post<{ interview: InterviewRecord; calendarError: string | null; emailError: string | null; record: ResumeListItem | null }>('/api/interviews', b, { timeoutMs: 90_000 }),
     cancel: (id: string) => del<{ interview: InterviewRecord; calendarError: string | null }>(`/api/interviews/${encodeURIComponent(id)}`),
+    /**
+     * «تایم خالی» — which Tehran times on that day fit this panel and this
+     * candidate. Read-only, and only the workspace's own interviews count.
+     */
+    freeSlots: (p: { date: string; durationMin: number; interviewerIds: string[]; candidateEmail?: string | null }) =>
+      get<{
+        date: string;
+        durationMin: number;
+        slots: Array<{
+          time: string;
+          startsAtISO: string;
+          endsAtISO: string;
+          freeInterviewerIds: string[];
+          busyInterviewerIds: string[];
+          candidateBusy: boolean;
+        }>;
+        busy: Array<{ id: string; time: string; durationMin: number; interviewerNames: string[]; candidateName: string; title: string }>;
+        note: string;
+      }>(
+        `/api/interviews/free-slots${qs({
+          date: p.date,
+          durationMin: String(p.durationMin),
+          interviewerIds: p.interviewerIds.join(','),
+          candidateEmail: p.candidateEmail || '',
+        })}`
+      ),
     /** «یادآوری»: sends the reminders that are due right now (one day before). */
     sendReminders: () =>
       post<{ reminders: { due: number; sent: number; skipped: unknown[]; failed: unknown[]; atISO: string }; hours: number }>(
@@ -971,6 +1049,48 @@ export const api = {
     leave: (token: string) => post<{ ok: boolean }>(`/api/rooms/public/${encodeURIComponent(token)}/leave`, {}, { anonymous: true }),
   },
   /** «انتقال به حقوق و دستمزد» — the payroll handoff. */
+  /** «آموزش و توسعه» — the catalogue, enrolment, and my own courses. */
+  training: {
+    overview: () => get<TrainingOverview>('/api/training'),
+    mine: () => get<{ items: TrainingAssignment[] }>('/api/training/mine'),
+    createCourse: (b: TrainingCourseInput) => post<{ course: TrainingCourse }>('/api/training/courses', b),
+    updateCourse: (id: string, b: TrainingCourseInput) => patch<{ course: TrainingCourse }>(`/api/training/courses/${encodeURIComponent(id)}`, b),
+    archive: (id: string, archived: boolean) => post<{ course: TrainingCourse }>(`/api/training/courses/${encodeURIComponent(id)}/archive`, { archived }),
+    removeCourse: (id: string) => del<{ ok: true }>(`/api/training/courses/${encodeURIComponent(id)}`),
+    assign: (b: { courseId: string; people: { kind: 'hire' | 'member'; id: string }[]; dueJalali?: string; note?: string }) =>
+      post<{ assigned: number; overview: TrainingOverview }>('/api/training/assign', b),
+    setStatus: (id: string, status: string) =>
+      post<{ assignment: { id: string; status: string }; overview: TrainingOverview }>(
+        `/api/training/assignments/${encodeURIComponent(id)}/status`,
+        { status }
+      ),
+    removeAssignment: (id: string) => del<{ ok: true }>(`/api/training/assignments/${encodeURIComponent(id)}`),
+  },
+  /** «مدیریت عملکرد» — templates, cycles, and the two-signed review sheets. */
+  performance: {
+    overview: () => get<ReviewOverview>('/api/performance'),
+    createTemplate: (b: { name: string; criteria: ReviewCriterion[]; note?: string }) =>
+      post<{ template: ReviewTemplate }>('/api/performance/templates', b),
+    updateTemplate: (id: string, b: { name?: string; criteria?: ReviewCriterion[]; note?: string }) =>
+      patch<{ template: ReviewTemplate }>(`/api/performance/templates/${encodeURIComponent(id)}`, b),
+    removeTemplate: (id: string) => del<{ ok: true }>(`/api/performance/templates/${encodeURIComponent(id)}`),
+    createCycle: (b: { name: string; templateId: string; periodLabel?: string; dueJalali?: string; status?: ReviewCycleStatus }) =>
+      post<{ cycle: ReviewCycle }>('/api/performance/cycles', b),
+    updateCycle: (id: string, b: { name?: string; periodLabel?: string; dueJalali?: string; status?: ReviewCycleStatus }) =>
+      patch<{ cycle: ReviewCycle }>(`/api/performance/cycles/${encodeURIComponent(id)}`, b),
+    removeCycle: (id: string) => del<{ ok: true }>(`/api/performance/cycles/${encodeURIComponent(id)}`),
+    cycle: (id: string) => get<{ cycle: ReviewCycle; sheets: ReviewSheet[] }>(`/api/performance/cycles/${encodeURIComponent(id)}`),
+    addPeople: (id: string, people: { kind: 'hire' | 'member'; id: string; reviewerKind?: 'hire' | 'member'; reviewerId?: string }[]) =>
+      post<{ added: number; cycle: ReviewCycle }>(`/api/performance/cycles/${encodeURIComponent(id)}/people`, { people }),
+    sheet: (id: string) => get<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}`),
+    saveSheet: (id: string, b: { answers?: { criterionId: string; value: number | string | null; note?: string }[]; strengths?: string; improvements?: string }) =>
+      patch<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}`, b),
+    submitSheet: (id: string) => post<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}/submit`, {}),
+    acknowledgeSheet: (id: string, note: string) =>
+      post<{ sheet: ReviewSheet }>(`/api/performance/sheets/${encodeURIComponent(id)}/acknowledge`, { note }),
+    /** «حذف یک برگه» — only while it is a draft (the server refuses afterwards). */
+    removeSheet: (id: string) => del<{ ok: true }>(`/api/performance/sheets/${encodeURIComponent(id)}`),
+  },
   hris: {
     roster: () => get<HrisRoster>('/api/hris'),
     mapping: (mapping: Record<string, string>) => patch<{ mapping: Record<string, string>; roster: HrisRoster }>('/api/hris/mapping', { mapping }),
@@ -1084,7 +1204,9 @@ export const api = {
     setCostAssumption: (b: Partial<CostAssumption>) => put<{ assumption: CostAssumption }>('/api/costs/assumption', b),
     search: (q: string, opts?: RequestOptions) => get<SearchResults>(`/api/search?q=${encodeURIComponent(q)}`, opts),
     activity: (limit = 30) => get<ActivityFeed>(`/api/activity?limit=${limit}`),
-    markSeen: () => post<{ unread: number }>('/api/activity/seen'),
+    // «خوانده‌شده» is about the reader, so it stays allowed for a read-only
+    // support session (see SUPPORT_WRITES on the server).
+    markSeen: () => post<{ unread: number }>('/api/activity/seen', undefined, { allowInSupport: true }),
   },
 };
 

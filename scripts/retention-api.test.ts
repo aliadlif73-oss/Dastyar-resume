@@ -11,6 +11,14 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { addJalaliDays, getTodayJalali, toJalaliDateString } from '../src/utils/jalali';
+import type { JalaliDate } from '../src/utils/jalali';
+
+/** Tomorrow as a canonical Jalali string — a booked interview must be in the future. */
+function tomorrow(): string {
+  const day: JalaliDate = addJalaliDays(getTodayJalali(), 1);
+  return toJalaliDateString(day.year, day.month, day.day);
+}
 
 let failures = 0;
 function assert(cond: boolean, label: string, extra = '') {
@@ -164,7 +172,9 @@ async function main() {
       jobId: job.id,
       resumeId: target.id,
       title: 'مصاحبهٔ فنی',
-      date: '۱۴۰۵/۰۹/۱۲',
+      // Tomorrow, not a fixed Jalali date: the booking is refused once that day
+      // is in the past, which turns a passing test into a failing one by itself.
+      date: tomorrow(),
       time: '۱۰:۰۰',
       durationMin: 45,
       notes: '',

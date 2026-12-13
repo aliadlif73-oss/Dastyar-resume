@@ -16,6 +16,7 @@ import { candidateName, faDate, toPersianDigits } from '../../lib/format';
 import { getTodayJalali, toJalaliDateString } from '../../utils/jalali';
 import { emitChange } from '../../lib/events';
 import { Button, ButtonLink, Callout, Modal, Select, Switch, TextArea, TextInput, toast } from '../ui';
+import { FreeSlotPicker } from './FreeSlotPicker';
 
 const DURATIONS = [30, 45, 60, 90, 120];
 
@@ -37,12 +38,15 @@ export function InterviewModal({
   record,
   jobId,
   jobTitle,
+  stages,
   onClose,
   onScheduled,
 }: {
   record: ResumeListItem | null;
   jobId: string;
   jobTitle: string;
+  /** The job's own columns — so the form can show the questions for *this* stage. */
+  stages?: Array<{ id: string; name: string }>;
   onClose: () => void;
   onScheduled?: (interview: InterviewRecord, updated: ResumeListItem | null) => void;
 }) {
@@ -57,6 +61,8 @@ export function InterviewModal({
   const [email, setEmail] = useState('');
   const [interviewerIds, setInterviewerIds] = useState<string[]>([]);
   const [members, setMembers] = useState<Array<{ id: string; name: string; title: string }>>([]);
+  // «سؤال‌های همین مرحله» — the candidate's column decides which ones to show.
+  const [stageQuestions, setStageQuestions] = useState<Array<{ id: string; text: string; listen: string; stageId: string }>>([]);
   const [calendar, setCalendar] = useState<CalendarStatusPublic | null>(null);
   const [mail, setMail] = useState<EmailSettingsPublic | null>(null);
   const [saving, setSaving] = useState(false);
@@ -70,6 +76,13 @@ export function InterviewModal({
     setResult(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record?.id, jobTitle]);
+
+  useEffect(() => {
+    api.jobs.questions
+      .list(jobId)
+      .then((r) => setStageQuestions(r.bank.questions.filter((q) => q.enabled).map((q) => ({ id: q.id, text: q.text, listen: q.listen, stageId: q.stageId }))))
+      .catch(() => setStageQuestions([]));
+  }, [jobId]);
 
   useEffect(() => {
     api.org
@@ -229,6 +242,39 @@ export function InterviewModal({
               options={DURATIONS.map((d) => ({ value: String(d), label: `${d.toLocaleString('fa-IR')} دقیقه` }))}
             />
           </div>
+
+          <FreeSlotPicker
+            date={date}
+            durationMin={duration}
+            interviewerIds={interviewerIds}
+            candidateEmail={email}
+            value={time}
+            onPick={setTime}
+          />
+
+          {(() => {
+            const stageId = record.stageId || stages?.[0]?.id || '';
+            const stageName = stages?.find((st) => st.id === stageId)?.name;
+            const mine = stageQuestions.filter((q) => !stageId || q.stageId === stageId);
+            if (!mine.length) return null;
+            return (
+              <div className="rounded-control border border-line-2 bg-canvas p-3">
+                <p className="text-[12px] font-semibold text-ink-2 mb-1">
+                  سؤال‌های این مرحله{stageName ? ` — ${stageName}` : ''}
+                </p>
+                <p className="text-[11px] text-ink-4 mb-2 leading-relaxed">این فهرست را قبل از تماس ببینید؛ پاسخ‌ها را بعد از جلسه در کارت ارزیابی بنویسید.</p>
+                <ol className="flex flex-col gap-1.5">
+                  {mine.map((q, i) => (
+                    <li key={q.id} className="text-[12px] text-ink-2 leading-relaxed">
+                      <span className="text-ink-4 hv-num">{toPersianDigits(i + 1)}. </span>
+                      {q.text}
+                      {q.listen && <span className="block text-[11px] text-ink-4">بشنوید: {q.listen}</span>}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            );
+          })()}
 
           <div>
             <p className="text-sm font-semibold text-ink mb-1.5">مصاحبه‌گران</p>

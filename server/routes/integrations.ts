@@ -13,7 +13,7 @@ import express from 'express';
 import * as db from '../db';
 import { actorOf, ctxOf, requireRole } from '../auth';
 import { blindOn, blockedByBlind, knownNames, maskText } from '../blind';
-import { visibleJobIds } from '../job-access';
+import { blockedByJob, blockedByJobId, canSeeJob, visibleJobIds } from '../job-access';
 import { clearTurn, saveTurn, turnStatus } from '../turn';
 import { h, str } from './util';
 import { evaluateResume } from '../ai/screening';
@@ -33,6 +33,7 @@ import { friendlySmsError, isSmsConfigured, normalizeIranMobile, prepareSmsSetti
 import { CHAT_EVENTS, ChatError, chatStatus, prepareChatWebhook, testChat } from '../chat-webhook';
 import { buildSearchBrief } from '../sourcing';
 import { bookInterview, InterviewInputError } from '../interviews';
+import { busyRowOf, parseJalali, suggestSlots, tehranClock, tehranInstant } from '../free-slots';
 import { reminderHours, remindersEnabled, sendInterviewReminders } from '../reminders';
 import { sourcingConnection } from '../platform';
 import { csvSummary, profilesFromCsv } from '../csv-import';
@@ -661,6 +662,73 @@ export function integrationRoutes(): express.Router {
     res.json({ hours: reminderHours(), enabled: remindersEnabled(), dueNow });
   });
 
+  /**
+   * «تایم خالی برای مصاحبه» — which times on this day fit, given who is on the
+   * panel and what is already booked. Read-only: nothing is written, no private
+   * calendar is read, and the answer is a list a human still has to choose from.
+   */
+  r.get(
+    '/interviews/free-slots',
+    h(async (req, res) => {
+      const { org, user } = ctxOf(req);
+      const dateJalali = str(req.query.date, 20);
+      if (!parseJalali(dateJalali)) return res.status(400).json({ error: 'تاریخ را به شکل ۱۴۰۵/۰۸/۱۲ بفرستید.', field: 'date' });
+      const durationMin = Math.min(480, Math.max(15, Number(req.query.durationMin) || 45));
+      const interviewerIds = String(req.query.interviewerIds || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      const members = db.listMembers(org.id);
+      const unknown = interviewerIds.filter((id) => !members.some((m) => m.id === id));
+      if (unknown.length) return res.status(400).json({ error: 'یکی از مصاحبه‌گرها در این فضای کاری نیست.', field: 'interviewerIds' });
+      const candidateEmail = str(req.query.candidateEmail, 200) || null;
+      // «کدام آگهی» — a member who cannot open an opening must not learn from its
+      // busy rows that a candidate is being interviewed for it.
+      const jobFilter = str(req.query.jobId, 80);
+      if (jobFilter && blockedByJobId(req, res, jobFilter)) return;
+      // Only scheduled interviews on that day can collide; cancelled ones are free.
+      const dayStart = tehranInstant(dateJalali, '00:00');
+      const dayEnd = tehranInstant(dateJalali, '23:59');
+      const viewer = user;
+      const busy =
+        dayStart && dayEnd
+          ? db
+              .listInterviews(org.id)
+              .filter((row) => row.status === 'scheduled' && row.startsAtISO >= dayStart && row.startsAtISO <= dayEnd)
+              // A busy row carries the candidate's name and the meeting's title,
+              // so only the meetings in openings this person may open are shown.
+              .filter((row) => !row.jobId || canSeeJob(viewer, db.getJob(org.id, row.jobId)))
+          : [];
+      const slots = suggestSlots(
+        {
+          dateJalali,
+          durationMin,
+          interviewerIds,
+          candidateEmail,
+          from: str(req.query.from, 5) || undefined,
+          to: str(req.query.to, 5) || undefined,
+          stepMin: Number(req.query.stepMin) || undefined,
+        },
+        busy.map(busyRowOf)
+      );
+      res.json({
+        date: dateJalali,
+        durationMin,
+        slots,
+        busy: busy.map((row) => ({
+          id: row.id,
+          time: tehranClock(row.startsAtISO),
+          durationMin: row.durationMin,
+          interviewerNames: row.interviewerNames,
+          candidateName: row.candidateName,
+          title: row.title,
+        })),
+        note: 'زمان‌ها به وقت تهران‌اند و فقط مصاحبه‌های همین فضای کاری را در نظر می‌گیرند؛ تقویم شخصی کسی خوانده نمی‌شود.',
+      });
+    })
+  );
+
   r.post(
     '/interviews',
     h(async (req, res) => {
@@ -669,7 +737,7 @@ export function integrationRoutes(): express.Router {
       // The booking itself lives in server/interviews.ts so an approved
       // automation proposal books exactly the same interview.
       try {
-        res.json(await bookInterview({ org, user, body: req.body || {} }));
+        res.json(await bookInterview({ org, user, viewer: user, body: req.body || {} }));
       } catch (err) {
         if (err instanceof InterviewInputError) return res.status(err.status).json({ error: err.message });
         throw err;
@@ -683,6 +751,8 @@ export function integrationRoutes(): express.Router {
       const { org } = ctxOf(req);
       const row = db.getInterview(org.id, req.params.id);
       if (!row) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+      // The time, the panel and the candidate's name are all in this row.
+      if (blockedByJobId(req, res, row.jobId)) return;
       let calendarError: string | null = null;
       const secrets = db.getOrgSecrets(org.id);
       if (row.calendarEventId && secrets.calendar?.refreshTokenEnc) {
@@ -707,6 +777,7 @@ export function integrationRoutes(): express.Router {
       const { org } = ctxOf(req);
       const row = db.getInterview(org.id, req.params.id);
       if (!row) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+      if (blockedByJobId(req, res, row.jobId)) return;
       const secrets = db.getOrgSecrets(org.id);
       const organizer = {
         name: secrets.email?.fromName || org.name,
@@ -733,6 +804,9 @@ export function integrationRoutes(): express.Router {
       if (!department) return res.status(400).json({ error: 'دپارتمان را انتخاب کنید.' });
       const job = str(req.body?.jobId, 80) ? db.getJob(org.id, str(req.body?.jobId, 80)) : null;
       if (req.body?.jobId && !job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // A brief is written from the opening's own document, so a member cannot
+      // ask one for an opening that was not shared with them.
+      if (job && blockedByJob(req, res, job)) return;
       const brief: SourcingBrief = await buildSearchBrief({
         prompt: str(req.body?.prompt, 3000),
         department,
@@ -770,6 +844,14 @@ export function integrationRoutes(): express.Router {
   r.post(
     '/sourcing/csv/preview',
     h(async (req, res) => {
+      // The preview returns candidate rows, so a destination opening must be one
+      // this person can see — otherwise it is a way to read into a hidden funnel.
+      const previewJobId = str(req.body?.jobId, 80);
+      if (previewJobId) {
+        const previewJob = db.getJob(ctxOf(req).org.id, previewJobId);
+        if (!previewJob) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+        if (blockedByJob(req, res, previewJob)) return;
+      }
       const text = csvTextOf(req, res);
       if (text === null) return;
       const result = profilesFromCsv(text, str(req.body?.separator, 1) || undefined);
@@ -805,6 +887,9 @@ export function integrationRoutes(): express.Router {
       const jobId = str(req.body?.jobId, 80) || null;
       const job = jobId ? db.getJob(org.id, jobId) : null;
       if (jobId && !job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // The same per-job lock as the board: importing candidates into a
+      // confidential opening would put names into a funnel its owner hid.
+      if (job && blockedByJob(req, res, job)) return;
 
       const text = csvTextOf(req, res);
       if (text === null) return;
@@ -932,6 +1017,9 @@ export function integrationRoutes(): express.Router {
       const jobId = str(req.body?.jobId, 80) || null;
       const job = jobId ? db.getJob(org.id, jobId) : null;
       if (jobId && !job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.' });
+      // The same per-job lock as the board: importing candidates into a
+      // confidential opening would put names into a funnel its owner hid.
+      if (job && blockedByJob(req, res, job)) return;
 
       const briefInput = req.body?.brief;
       const prompt = str(req.body?.prompt, 3000);
@@ -1056,13 +1144,17 @@ export function integrationRoutes(): express.Router {
       const profile: SourcingProfile | undefined = search.results.find((p) => p.id === profileId);
       if (!profile) return res.status(404).json({ error: 'این پروفایل در نتایج این جست‌وجو نیست.' });
 
-      const existingId = search.imported[profile.id];
-      const existing = existingId ? db.getResume(org.id, existingId) : null;
-      if (existing) return res.json({ record: db.toListItem(existing), alreadyImported: true });
-
       const jobId = str(req.body?.jobId, 80) || search.jobId || '';
       const job = db.getJob(org.id, jobId);
       if (!job) return res.status(400).json({ error: 'فرصت شغلی مقصد را انتخاب کنید.' });
+      // The access check comes *before* the «already imported» shortcut, because
+      // that shortcut returns the record itself: answering it first was a way to
+      // read a candidate of an opening this person cannot open.
+      if (blockedByJob(req, res, job)) return;
+
+      const existingId = search.imported[profile.id];
+      const existing = existingId ? db.getResume(org.id, existingId) : null;
+      if (existing) return res.json({ record: db.toListItem(existing), alreadyImported: true });
       if (job.status === 'closed') return res.status(409).json({ error: 'این فرصت شغلی بسته است؛ برای افزودن کاندید آن را باز کنید.' });
 
       const text = profileToResumeText(profile);

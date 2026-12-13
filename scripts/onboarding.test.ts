@@ -301,6 +301,27 @@ async function main() {
     assert((await call('GET', '/api/onboarding/hired', A)).json.items.some((i: any) => i.id === records[1].id), 'and the hire is offered a fresh plan');
     assert((await call('POST', `/api/onboarding/${auto.id}/tasks/${auto.tasks[0].id}/toggle`, A, {})).status === 409, 'a cancelled plan takes no ticks');
 
+    // ------------------------------------------------- who may write a plan ----
+    // A plan is a new hire's first week: their start day, their laptop, a tick
+    // that claims a contract was signed. Reading the list is for the team;
+    // writing it is HR's, and so is the name/e-mail export.
+    const member = await call('POST', '/api/org/members', A, { name: 'عضو تیم', email: 'member@example.com', password: 'Password12345', role: 'member' });
+    assert(member.status === 201, 'a read-only member is added', String(member.status));
+    const M = (await call('POST', '/api/auth/login', null, { email: 'member@example.com', password: 'Password12345' })).json.token as string;
+    assert((await call('GET', '/api/onboarding', M)).status === 200, 'the member may read the list');
+    const quiet = await call('POST', '/api/onboarding', A, { resumeId: records[1].id });
+    assert(quiet.status === 201, 'a fresh plan is open for the member checks', `${quiet.status} ${quiet.json?.code}`);
+    const quietId = quiet.json.plan.id;
+    assert((await call('PATCH', `/api/onboarding/${quietId}`, M, { ownerName: 'عضو' })).status === 403, 'the member cannot rewrite the plan');
+    assert((await call('POST', `/api/onboarding/${quietId}/tasks`, M, { label: 'کار تازه' })).status === 403, 'nor add a checklist item');
+    assert((await call('POST', `/api/onboarding/${quietId}/tasks/${quiet.json.plan.tasks[0].id}/toggle`, M, {})).status === 403, 'nor tick one off');
+    assert((await call('POST', `/api/onboarding/${quietId}/welcome`, M, {})).status === 403, 'nor send the welcome mail');
+    assert((await call('POST', `/api/onboarding/${quietId}/cancel`, M, {})).status === 403, 'nor cancel it');
+    assert((await call('DELETE', `/api/onboarding/${quietId}`, M)).status === 403, 'nor delete it');
+    assert((await call('GET', '/api/onboarding/export', M)).status === 403, 'and the name/e-mail export is admin-only');
+    assert((await call('PATCH', `/api/onboarding/${quietId}`, A, { ownerName: 'مدیر' })).status === 200, 'the admin still writes it');
+    assert((await call('DELETE', `/api/onboarding/${quietId}`, A)).status === 204, 'and can clean it up');
+
     // ------------------------------------------------------------ the CSV -----
     const csvOut = await call('GET', '/api/onboarding/export', A);
     assert(csvOut.status === 200, 'the export answers', String(csvOut.status));

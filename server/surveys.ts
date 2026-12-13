@@ -256,10 +256,13 @@ function npsOf(scores: number[]): number | null {
   return Math.round(((promoters - detractors) / scores.length) * 100);
 }
 
-export function report(orgId: string, days: number | null = null): ExperienceReport {
+export function report(orgId: string, days: number | null = null, opts: { onlyIds?: Set<string> } = {}): ExperienceReport {
   expireOld(orgId);
   const cutoff = days ? Date.now() - days * 86_400_000 : 0;
-  const all = db.listSurveys(orgId).filter((s) => new Date(s.sentAtISO || s.createdAtISO).getTime() >= cutoff);
+  const all = db
+    .listSurveys(orgId)
+    .filter((s) => (opts.onlyIds ? opts.onlyIds.has(s.id) : true))
+    .filter((s) => new Date(s.sentAtISO || s.createdAtISO).getTime() >= cutoff);
   const answered = all.filter((s) => s.status === 'answered' && typeof s.score === 'number');
   const scores = answered.map((s) => s.score as number);
 

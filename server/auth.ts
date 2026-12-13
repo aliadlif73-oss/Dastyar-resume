@@ -177,6 +177,38 @@ export function maintenanceGate(req: express.Request, res: express.Response, nex
   next();
 }
 
+/**
+ * «ورود پشتیبانی» — the platform admin could *do* anything the owner could:
+ * send mail to candidates, delete a résumé, erase a person's data, hand out an
+ * opening, set a password, mint an API key. The tab says «نشست پشتیبانی» and the
+ * activity feed credits HOVIDA support, but the customer never agreed to that
+ * power. The session therefore reads (and may fix settings), and refuses every
+ * other method: GET/HEAD/OPTIONS pass, everything else answers 403. Endpoints a
+ * support session legitimately needs to POST opt out through `supportMayWrite`.
+ */
+export const SUPPORT_WRITE_ERROR =
+  'نشست پشتیبانی فقط برای بررسی است: ارسال، تغییر یا حذف از این نشست ممکن نیست. برای این کار از مدیر فضای کاری بخواهید.';
+export const SUPPORT_WRITE_CODE = 'SUPPORT_READ_ONLY';
+
+/**
+ * The writes a support session may make: ending its own session, and marking the
+ * activity feed as read (that is about the reader's own view, not the data).
+ */
+const SUPPORT_WRITES = new Set(['POST /auth/logout', 'POST /activity/seen']);
+
+export function supportMayWrite(req: express.Request): boolean {
+  const path = req.path.replace(/\/+$/, '') || '/';
+  return SUPPORT_WRITES.has(`${req.method} ${path}`);
+}
+
+export function blockedBySupport(req: express.Request, res: express.Response): boolean {
+  if (!ctxOf(req).support) return false;
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return false;
+  if (supportMayWrite(req)) return false;
+  res.status(403).json({ error: SUPPORT_WRITE_ERROR, code: SUPPORT_WRITE_CODE });
+  return true;
+}
+
 const ROLE_RANK: Record<Role, number> = { member: 1, admin: 2, owner: 3 };
 
 export function hasRole(role: Role, min: Role): boolean {

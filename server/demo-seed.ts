@@ -23,6 +23,7 @@ import type { InterviewFeedback } from '../src/types/pipeline';
 import { formatJalaliDate } from '../src/utils/jalali';
 import { tehranJalaliOf } from './tehran-time';
 import { createPlan } from './onboarding';
+import { acknowledgeRoleDoc, readRoleDoc } from './role-doc';
 import { memberCode } from './referrals';
 
 // ---------------------------------------------------------------------------
@@ -116,6 +117,8 @@ interface DemoJob {
   by: Who;
   status: 'open' | 'paused' | 'closed';
   source: 'ai' | 'template';
+  /** The role document HR wrote before publishing — what a candidate reads. */
+  roleDoc?: { responsibilities: string; requirements: string; success90: string; reportsTo: string; teamSize: number };
   candidates: DemoCandidate[];
 }
 
@@ -456,6 +459,16 @@ const JOBS: DemoJob[] = [
   {
     deptId: 'it',
     title: 'کارشناس پشتیبانی شبکه و سیستم‌ها',
+    // Written the way HR would: this is what a candidate reads, and what the
+    // review of the person hired into it later points back at.
+    roleDoc: {
+      responsibilities:
+        'پاسخ به تیکت‌های کارکنان دربارهٔ شبکه، ایمیل و دسترسی‌ها\nنگهداری و به‌روزرسانی تجهیزات و مستندات فنی\nثبت و پیگیری رخدادها تا بسته شدن',
+      requirements: 'سه سال تجربهٔ پشتیبانی شبکه\nتسلط بر ویندوز سرور و اکتیو دایرکتوری\nتوانایی نوشتن دستورالعمل برای کاربر غیرفنی',
+      success90: 'پاسخ اول به تیکت‌ها زیر یک ساعت کاری، مستندسازی دستورالعمل پشتیبان‌گیری، و تحویل همهٔ لپ‌تاپ‌های تازه‌وارد با دسترسی درست.',
+      reportsTo: 'مدیر فناوری اطلاعات',
+      teamSize: 4,
+    },
     location: 'تهران',
     type: 'hybrid',
     notes: 'پشتیبانی ۱۵۰ کاربر، نگهداری سرورها و شبکه دو شعبه، مستندسازی و پشتیبان‌گیری.',
@@ -698,6 +711,14 @@ export async function createDemoWorkspace(ttlMs: number = DEMO_TTL_MS): Promise<
       daysAgo(spec.createdAgo)
     );
     db.logActivity(org.id, actor(spec.by), 'job.created', `فرصت شغلی «${spec.title}» را ایجاد کرد`, { jobId: job.id, at: daysAgo(spec.createdAgo) });
+    if (spec.roleDoc) {
+      // Version 1 today, version 2 a week later (the team size changed), signed by
+      // HR — so the versions panel and the signatures open with real content.
+      const writtenAt = daysAgo(Math.max(1, spec.createdAgo - 2)).toISOString();
+      const first = readRoleDoc({ ...spec.roleDoc, teamSize: spec.roleDoc.teamSize + 1 }, actor(spec.by), null, writtenAt);
+      const second = readRoleDoc(spec.roleDoc, actor('maryam'), first, daysAgo(Math.max(1, spec.createdAgo - 9)).toISOString());
+      db.updateJob(org.id, job.id, { roleDoc: acknowledgeRoleDoc(second, actor('maryam'), daysAgo(Math.max(1, spec.createdAgo - 9)).toISOString()) || second });
+    }
     created.push({ id: job.id, title: spec.title, deptId: spec.deptId });
 
     let i = 0;
@@ -1241,5 +1262,153 @@ export async function createDemoWorkspace(ttlMs: number = DEMO_TTL_MS): Promise<
   db.updateUser(people.you.id, { lastSeenActivityISO: daysAgo(2.5).toISOString(), lastLoginISO: new Date().toISOString() });
   db.updateUser(people.maryam.id, { lastLoginISO: daysAgo(0, -3).toISOString() });
   db.updateUser(people.hossein.id, { lastLoginISO: daysAgo(1, -5).toISOString() });
+
+  // ── «آموزش و توسعه» + «مدیریت عملکرد»: a working example, not an empty tab ──
+  // The demo workspace should open with a catalogue, an enrolment someone
+  // finished, and a review that has been signed — otherwise the two new pages
+  // teach nothing. Everything below is written through the same db helpers the
+  // routes use, so it cannot drift into a shape the UI cannot read.
+  const seedCourse = db.saveTrainingCourse({
+    id: db.uid('trc'),
+    orgId: org.id,
+    title: 'امنیت اطلاعات برای همه',
+    provider: 'داخلی',
+    format: 'online',
+    level: 'basic',
+    hours: 3,
+    outcomes: 'ایمیل فیشینگ را تشخیص می‌دهد، رمز را در پیام‌رسان به اشتراک نمی‌گذارد و رخداد مشکوک را گزارش می‌کند.',
+    link: '',
+    departmentId: null,
+    required: true,
+    archived: false,
+    createdAtISO: daysAgo(30).toISOString(),
+    createdById: people.maryam.id,
+    createdByName: people.maryam.name,
+  });
+  db.saveTrainingCourse({
+    id: db.uid('trc'),
+    orgId: org.id,
+    title: 'مذاکره با مشتری سازمانی',
+    provider: 'کارگاه بیرونی',
+    format: 'workshop',
+    level: 'intermediate',
+    hours: 6,
+    outcomes: 'یک جلسهٔ اعتراض را بدون تخفیف دادن به نتیجه می‌رساند و اعتراض را مکتوب جمع‌بندی می‌کند.',
+    link: '',
+    departmentId: dept('sales').id,
+    required: false,
+    archived: false,
+    createdAtISO: daysAgo(21).toISOString(),
+    createdById: people.maryam.id,
+    createdByName: people.maryam.name,
+  });
+  db.saveTrainingAssignment({
+    id: db.uid('tra'),
+    orgId: org.id,
+    courseId: seedCourse.id,
+    personKind: 'member',
+    personId: people.hossein.id,
+    personName: people.hossein.name,
+    status: 'completed',
+    assignedAtISO: daysAgo(28).toISOString(),
+    assignedByName: people.maryam.name,
+    startedAtISO: daysAgo(27).toISOString(),
+    completedAtISO: daysAgo(20).toISOString(),
+    dueISO: null,
+    note: 'پیش از دسترسی به سامانهٔ داخلی',
+  });
+  db.saveTrainingAssignment({
+    id: db.uid('tra'),
+    orgId: org.id,
+    courseId: seedCourse.id,
+    personKind: 'member',
+    personId: people.you.id,
+    personName: people.you.name,
+    status: 'in_progress',
+    assignedAtISO: daysAgo(9).toISOString(),
+    assignedByName: people.maryam.name,
+    startedAtISO: daysAgo(5).toISOString(),
+    completedAtISO: null,
+    dueISO: new Date(Date.now() + 12 * 86_400_000).toISOString(),
+    note: '',
+  });
+
+  const seedTemplate = db.saveReviewTemplate({
+    id: db.uid('tpl'),
+    orgId: org.id,
+    name: 'ارزیابی شش‌ماهه',
+    criteria: [
+      { id: 'c1', title: 'کیفیت تحویل', hint: 'مثال مشخص از کار تحویل‌شده', type: 'scale', max: 5, options: [], weight: 2 },
+      { id: 'c2', title: 'همکاری با تیم', hint: '', type: 'scale', max: 5, options: [], weight: 1 },
+      { id: 'c3', title: 'یادداشت مدیر', hint: '', type: 'text', max: 0, options: [], weight: 0 },
+    ],
+    note: 'برای همهٔ نقش‌ها؛ دوره بعدی می‌تواند نسخهٔ فنی خودش را بسازد.',
+    createdAtISO: daysAgo(40).toISOString(),
+    createdByName: people.maryam.name,
+  });
+  const seedCycle = db.saveReviewCycle({
+    id: db.uid('cyc'),
+    orgId: org.id,
+    name: 'ارزیابی میان‌دوره',
+    templateId: seedTemplate.id,
+    periodLabel: 'فروردین تا شهریور',
+    dueISO: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+    status: 'open',
+    createdAtISO: daysAgo(12).toISOString(),
+    createdByName: people.maryam.name,
+  });
+  const signedAt = daysAgo(6);
+  db.saveReviewAnswer({
+    id: db.uid('rev'),
+    orgId: org.id,
+    cycleId: seedCycle.id,
+    subjectKind: 'member',
+    subjectId: people.hossein.id,
+    subjectName: people.hossein.name,
+    reviewerKind: 'member',
+    reviewerId: people.maryam.id,
+    reviewerName: people.maryam.name,
+    status: 'acknowledged',
+    answers: [
+      { criterionId: 'c1', value: 4, note: 'دو هفته جلوتر از برنامه تحویل داد؛ یک بازبینی کوچک لازم شد.' },
+      { criterionId: 'c2', value: 5, note: '' },
+      { criterionId: 'c3', value: 'در جلسهٔ هفتگی، وضعیت مصاحبه‌ها را شفاف گزارش می‌کند.', note: '' },
+    ],
+    strengths: 'پیگیری تا بسته شدن پروندهٔ کارجو؛ هیچ درخواستی بی‌پاسخ نمی‌ماند.',
+    improvements: 'بازخورد به کارجو را زودتر بفرستد؛ دو مورد بیش از یک هفته ماند.',
+    overall: null,
+    submittedAtISO: signedAt.toISOString(),
+    acknowledgedAtISO: daysAgo(4).toISOString(),
+    ackNote: 'با بازخورد زودتر موافقم و از این هفته پاسخ‌ها را روز بعد می‌فرستم. در مورد کیفیت تحویل، بازبینی به‌خاطر تغییر نیاز مشتری بود.',
+    updatedAtISO: daysAgo(4).toISOString(),
+  });
+  // A draft review for the person hired into the support role: opening it shows
+  // the «۹۰ روز اول» they were promised next to the rubric — the one place the
+  // role document and the performance review meet.
+  const hirePlan = db.listOnboarding(org.id).find((plan) => plan.jobId === db.listJobs(org.id).find((j) => j.roleTitle.includes('پشتیبانی شبکه'))?.id);
+  if (hirePlan) {
+    db.saveReviewAnswer({
+      id: db.uid('rev'),
+      orgId: org.id,
+      cycleId: seedCycle.id,
+      subjectKind: 'hire',
+      subjectId: hirePlan.resumeId,
+      subjectName: hirePlan.candidateName,
+      reviewerKind: 'member',
+      reviewerId: people.you.id,
+      reviewerName: people.you.name,
+      status: 'draft',
+      answers: [],
+      strengths: '',
+      improvements: '',
+      overall: null,
+      submittedAtISO: null,
+      acknowledgedAtISO: null,
+      ackNote: '',
+      updatedAtISO: daysAgo(1).toISOString(),
+    });
+  }
+  db.logActivity(org.id, actor('maryam'), 'settings.changed', `دورهٔ «${seedCourse.title}» را در کاتالوگ آموزش ثبت کرد`, { at: daysAgo(30) });
+
   return { org, user: people.you };
 }

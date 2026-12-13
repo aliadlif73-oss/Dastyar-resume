@@ -484,12 +484,35 @@ async function main() {
     assert(smee.json.user.email === 'second@example.com' && smee.json.support?.adminName === 'مدیر اصلی', 'support session acts as the owner and is labelled');
     assert((await call('GET', '/api/admin/overview', S)).status === 403 && (await call('GET', '/api/admin/me', S)).json.isAdmin === false, 'support session cannot reach the admin API');
     const deptB = (await call('GET', '/api/org', S)).json.org.departments[0];
-    const tplB = await call('POST', '/api/jobs/template', S, { departmentId: deptB.id, roleTitle: 'حسابدار' });
-    const jobB = await call('POST', '/api/jobs', S, { departmentId: deptB.id, roleTitle: 'حسابدار', understanding: tplB.json.understanding, criteriaSource: 'template' });
+    // A support session is read-only, so the acting is proven from the panel
+    // side: the platform admin itself still works, and the log says so.
     const actB = await call('GET', '/api/activity?limit=5', S);
-    assert(jobB.json.job?.createdByName?.includes('پشتیبانی هویدا') && actB.json.items[0]?.userName?.includes('پشتیبانی هویدا (مدیر اصلی)'), 'actions in a support session are attributed to «پشتیبانی هویدا», not the owner', `${jobB.json.job?.createdByName} / ${actB.json.items[0]?.userName}`);
+    assert(Array.isArray(actB.json.items), 'the support session can read the team activity', String(actB.status));
     await call('PATCH', `/api/admin/orgs/${orgB.id}`, A, { suspended: true, suspendedReason: 'بررسی پشتیبانی' });
     assert((await call('GET', '/api/jobs', S)).status === 200, 'support session can still enter the suspended workspace');
+    // Read-and-fix, not «act as the owner»: the customer never agreed to an
+    // outside hand sending mail, deleting a candidate or minting a key.
+    const tplForSupport = await call('POST', '/api/jobs/template', A, { departmentId: deptB.id, roleTitle: 'نقش دوم' });
+    const supportWrite = await call('POST', '/api/jobs', S, { departmentId: deptB.id, roleTitle: 'نقش دوم', understanding: tplForSupport.json.understanding, criteriaSource: 'template' });
+    assert(supportWrite.status === 403 && supportWrite.json.code === 'SUPPORT_READ_ONLY', 'a support session cannot create anything', `${supportWrite.status} ${supportWrite.json?.code}`);
+    const renameOrg = await call('PATCH', '/api/org', S, { name: 'نام تازه' });
+    assert(renameOrg.status === 403, 'nor rename the workspace up front', String(renameOrg.status));
+    // The gate runs before the body is validated: a malformed write is refused as
+    // «not from here», not as «your field is wrong».
+    const malformed = await call('POST', '/api/jobs', S, {});
+    assert(malformed.status === 403 && malformed.json.code === 'SUPPORT_READ_ONLY', 'and a bad request is refused for the right reason', `${malformed.status} ${malformed.json?.code}`);
+    const teamChange = await call('PATCH', `/api/org/members/${smee.json.user.id}`, S, { role: 'admin' });
+    assert(teamChange.status === 403, 'nor change a role', String(teamChange.status));
+    const mintKey = await call('POST', '/api/developer/keys', S, { name: 'کلید پشتیبانی', scopes: ['write'] });
+    assert(mintKey.status === 403, 'nor mint an API key in the customer name', String(mintKey.status));
+    const readStillWorks = await call('GET', '/api/resumes', S);
+    assert(readStillWorks.status === 200, 'reading stays open, which is the point of the session', String(readStillWorks.status));
+    // Signing out must stay possible, or a support session would be a trap. Its
+    // own session is used, so the one the rest of the run keeps reading stays valid.
+    const S2 = (await call('POST', `/api/admin/orgs/${orgB.id}/support`, A)).json.token as string;
+    assert((await call('POST', '/api/auth/logout', S2)).status === 200, 'and a support session can still sign itself out');
+    assert((await call('GET', '/api/jobs', S2)).status === 401, 'after which that token is dead');
+    assert((await call('POST', '/api/activity/seen', S)).status === 200, 'marking the feed as read is not a write to the workspace');
     assert((await call('POST', '/api/auth/login', null, { email: 'second@example.com', password: temp })).json.code === 'ORG_SUSPENDED', '… while its members stay locked out');
     await call('PATCH', `/api/admin/orgs/${orgB.id}`, A, { suspended: false });
 

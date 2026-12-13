@@ -59,6 +59,16 @@ export function canSeeResume(viewer: Viewer, rec: ResumeRecord): boolean {
   return canSeeJob(viewer, job);
 }
 
+/**
+ * The same rule for a row that only carries a resume id: list filters must drop
+ * a row without answering the request, so they ask this instead of a helper.
+ */
+export function canSeeResumeId(orgId: string, viewer: Viewer, resumeId: string | null | undefined): boolean {
+  if (!resumeId) return true;
+  const rec = db.getResume(orgId, resumeId);
+  return rec ? canSeeResume(viewer, rec) : true;
+}
+
 // ------------------------------------------------------------ route helpers ----
 
 /**

@@ -165,6 +165,109 @@ async function main() {
       'a member cannot move a candidate of a hidden opening'
     );
 
+    // Sourcing writes into a funnel: importing candidates into an opening they
+    // cannot see would put names into a list they were never shown.
+    const secretCsv = [
+      'First Name,Last Name,Headline,Email',
+      'سارا,کاویانی,«مدیر مالی»,sara.k@example.ir',
+    ].join('\r\n');
+    const m2Import = await call('POST', '/api/sourcing/csv', M2, { csv: secretCsv, departmentId: dept.id, jobId: secret.id, openToWorkOnly: true });
+    assert(m2Import.status === 403, 'a member cannot import candidates into a hidden opening', String(m2Import.status));
+    const m2Preview = await call('POST', '/api/sourcing/csv/preview', M2, { csv: secretCsv, departmentId: dept.id, jobId: secret.id });
+    assert(m2Preview.status === 403, 'nor preview a file against it', String(m2Preview.status));
+    const m2Brief = await call('POST', '/api/sourcing/brief', M2, { departmentId: dept.id, jobId: secret.id, prompt: 'مدیر مالی' });
+    assert(m2Brief.status === 403, 'nor ask for its sourcing brief', String(m2Brief.status));
+    const m2Search = await call('POST', '/api/sourcing/searches', M2, { departmentId: dept.id, jobId: secret.id, query: 'مدیر مالی' });
+    assert(m2Search.status === 403, 'nor start a search filed under it', String(m2Search.status));
+    const m2Reuse = await call('POST', `/api/sourcing/searches/${imported.json.search.id}/import`, M2, { profileId, jobId: secret.id });
+    assert(m2Reuse.status === 403, "and a saved search cannot be used as a door into it", String(m2Reuse.status));
+    const m1Import = await call('POST', '/api/sourcing/csv', M1, { csv: secretCsv, departmentId: dept.id, jobId: secret.id, openToWorkOnly: true });
+    assert(m1Import.status === 200, 'the chosen member can still import into it', `${m1Import.status} ${m1Import.json?.error || ''}`);
+
+    // Reference checks are per candidate: the referee's name and phone number are
+    // personal data of somebody in a funnel this member cannot open.
+    const m2Refs = await call('GET', `/api/references/${candidate.id}`, M2);
+    assert(m2Refs.status === 403, 'the reference case of a hidden candidate is refused', String(m2Refs.status));
+    assert((await call('POST', `/api/references/${candidate.id}/consent`, M2, { note: 'x' })).status === 403, 'and its consent cannot be recorded');
+    const m1Refs = await call('GET', `/api/references/${candidate.id}`, M1);
+    assert(m1Refs.status === 200, 'the chosen member still opens it', String(m1Refs.status));
+    const newReferee = await call('POST', `/api/references/${candidate.id}/referees`, M1, { name: 'حسین رضایی', phone: '09120000000' });
+    assert(newReferee.status === 201, 'and can add a referee', String(newReferee.status));
+    const refereeId = newReferee.json.referees?.[0]?.id || newReferee.json.referee?.id;
+    if (refereeId) {
+      assert((await call('PATCH', `/api/references/referees/${refereeId}`, M2, { name: 'دستکاری' })).status === 403, 'a hidden candidate\'s referee cannot be edited by others');
+      assert((await call('DELETE', `/api/references/referees/${refereeId}`, M2)).status === 403, 'nor deleted');
+    }
+
+    // The same rule for every candidate-scoped module: a score, a video, a
+    // personality profile or a parting comment is personal to somebody in a
+    // funnel this member cannot open — and so are the lists that report them.
+    await call('PUT', '/api/video/settings', A, {
+      jobId: secret.id,
+      enabled: true,
+      questions: [{ text: 'چرا این نقش؟', seconds: 60 }],
+    });
+    const m2Video = await call('POST', '/api/video/invites', M2, { resumeId: candidate.id });
+    assert(m2Video.status === 403, 'a member cannot invite a hidden candidate to a video interview', String(m2Video.status));
+    const video = await call('POST', '/api/video/invites', A, { resumeId: candidate.id });
+    assert(video.status === 201, 'the admin can', String(video.status));
+    const inviteId = video.json.invite?.id as string;
+    const m2VideoList = await call('GET', '/api/video', M2);
+    assert(!m2VideoList.json.invites.some((i: any) => i.id === inviteId), 'the invitation is not in their video list');
+    const m1VideoList = await call('GET', '/api/video', M1);
+    assert(m1VideoList.json.invites.some((i: any) => i.id === inviteId), 'the chosen member sees it');
+    assert((await call('POST', `/api/video/invites/${inviteId}/viewed`, M2)).status === 403, 'nor can they read the recording');
+    assert((await call('POST', `/api/video/invites/${inviteId}/review`, M2, { rating: 1 })).status === 403, 'nor rate it');
+
+    const codeInvite = await call('POST', '/api/code/invites', A, { resumeId: candidate.id, challengeId: 'normalize-phones' });
+    const codeId = codeInvite.json.invite?.id as string;
+    const m2Code = await call('POST', '/api/code/invites', M2, { resumeId: candidate.id, challengeId: 'normalize-phones' });
+    assert(m2Code.status === 403, 'the coding challenge of a hidden candidate is refused', String(m2Code.status));
+    assert(!(await call('GET', '/api/code/invites', M2)).json.items.some((i: any) => i.id === codeId), 'and never listed to them');
+    assert((await call('GET', `/api/code/invites/${codeId}`, M2)).status === 403, 'nor opened by its id');
+
+    const psychInvite = await call('POST', '/api/psych/invites', A, { resumeId: candidate.id });
+    const psychId = psychInvite.json.invite?.id as string;
+    assert((await call('POST', '/api/psych/invites', M2, { resumeId: candidate.id })).status === 403, 'nor sent a personality test');
+    assert(!(await call('GET', '/api/psych/invites', M2)).json.items.some((i: any) => i.id === psychId), 'nor is the result listed to them');
+    assert((await call('GET', `/api/psych/invites/${psychId}`, M2)).status === 403, 'nor readable by its id');
+
+    const assessment = await call('POST', '/api/assessments', A, { resumeId: candidate.id, templateId: 'behavioral-core' });
+    const assessmentId = assessment.json.assessment?.id as string;
+    assert((await call('POST', '/api/assessments', M2, { resumeId: candidate.id, templateId: 'behavioral-core' })).status === 403, 'nor invited to an assessment');
+    assert(!(await call('GET', '/api/assessments', M2)).json.items.some((a: any) => a.id === assessmentId), 'nor is the assessment listed to them');
+    assert((await call('GET', `/api/assessments/${assessmentId}`, M2)).status === 403, 'nor its score by id');
+
+    const survey = await call('POST', '/api/surveys', A, { resumeId: candidate.id, stage: 'after_interview' });
+    const surveyId = survey.json.survey?.id as string;
+    assert((await call('POST', '/api/surveys', M2, { resumeId: candidate.id, stage: 'after_interview' })).status === 403, 'nor surveys a hidden candidate');
+    const m2Surveys = await call('GET', '/api/surveys', M2);
+    assert(!m2Surveys.json.items.some((x: any) => x.id === surveyId), 'nor reads their parting comment');
+    assert(m2Surveys.json.report.sent === 0, 'the roll-up counts only what they may read', String(m2Surveys.json.report.sent));
+    assert((await call('GET', `/api/surveys/${surveyId}`, M2)).status === 403, 'nor by its id');
+
+    assert((await call('GET', `/api/background/${candidate.id}`, M2)).status === 403, 'nor the background check of a hidden candidate');
+    // Scheduling is where a member does legitimately act, so the lock has to be
+    // exact here: booking into, or looking at, a hidden opening is refused, while
+    // the same member can still book into an opening they were given.
+    const ivDate = '1405/12/01';
+    const bookBody = (jId: string) => ({ jobId: jId, resumeId: candidate.id, title: 'مصاحبهٔ فنی', date: ivDate, time: '10:00', durationMin: 45 });
+    const m2Book = await call('POST', '/api/interviews', M2, bookBody(secret.id));
+    assert(m2Book.status === 403, 'a member cannot book an interview into a hidden opening', String(m2Book.status));
+    const m1Book = await call('POST', '/api/interviews', M1, bookBody(secret.id));
+    assert(m1Book.status === 200, 'the chosen member can', `${m1Book.status} ${m1Book.json?.error || ''}`);
+    const interviewId = m1Book.json.interview?.id as string;
+    assert(
+      (await call('GET', `/api/interviews/free-slots?date=${encodeURIComponent(ivDate)}&jobId=${secret.id}`, M2)).status === 403,
+      'the free-slot finder refuses a hidden opening'
+    );
+    assert((await call('GET', `/api/interviews/${interviewId}/ics`, M2)).status === 403, 'its calendar file is refused');
+    assert((await call('DELETE', `/api/interviews/${interviewId}`, M2)).status === 403, 'and the meeting cannot be cancelled');
+    assert((await call('GET', `/api/interviews/${interviewId}/ics`, M1)).status === 200, 'the chosen member still reads it');
+
+    // The two analysis passes that finish an opening also hand back its record.
+    assert((await call('POST', `/api/jobs/${secret.id}/calibrate`, M2, { count: 0 })).status === 403, 'nor run the calibration of a hidden opening');
+
     const search = await call('GET', `/api/search?q=${encodeURIComponent('مدیر مالی')}`, M2);
     assert(!search.json.jobs.some((j: any) => j.id === secret.id), 'search does not reveal the opening');
     assert(!search.json.candidates.some((c: any) => c.id === candidate.id), 'nor its candidate');
@@ -197,6 +300,26 @@ async function main() {
     assert(widened.status === 200 && widened.json.access.accessMode === 'everyone', 'an admin can open it again');
     assert(widened.json.access.allowedUserIds.length === 0, 'the old list is cleared, not kept in the dark');
     assert((await call('GET', `/api/jobs/${secret.id}`, M2)).status === 200, 'the member sees it again');
+
+    // ------------------------------------------------------------- the API key ----
+    // A key is minted by the admin and speaks for the workspace, so it must keep
+    // reading every opening — narrowing what a *member* may open must never
+    // quietly turn the API into a filtered view. (Check the plumbing against a
+    // restricted opening: the key still sees it, and a member still does not.)
+    await call('PUT', `/api/jobs/${secret.id}/access`, A, { accessMode: 'restricted', allowedUserIds: [m1Id] });
+    const apiKey = (await call('POST', '/api/developer/keys', A, { name: 'سامانهٔ خارجی', scopes: ['read'] })).json.key as string;
+    const v1 = async (url: string) => {
+      const res = await fetch(BASE + url, { headers: { Authorization: `Bearer ${apiKey}` } });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+    const keyJobs = await v1('/api/v1/jobs');
+    assert(keyJobs.status === 200 && keyJobs.json.items.some((j: any) => j.id === secret.id), 'an API key still reads a restricted opening', String(keyJobs.status));
+    const keyCandidates = await v1(`/api/v1/candidates?jobId=${secret.id}`);
+    assert(keyCandidates.json.total === 1, 'and its candidate', String(keyCandidates.json.total));
+    assert((await v1(`/api/v1/candidates/${candidate.id}`)).status === 200, 'and one candidate by id');
+    assert((await v1(`/api/v1/jobs/${secret.id}`)).status === 200, 'and one opening by id');
+    const memberJobsAfterKey = await call('GET', '/api/jobs', M2);
+    assert(!memberJobsAfterKey.json.items.some((j: any) => j.id === secret.id), 'while the member still cannot');
 
     // ------------------------------------------------------------ persistence ----
     await call('PUT', `/api/jobs/${secret.id}/access`, A, { accessMode: 'restricted', allowedUserIds: [m1Id] });

@@ -15,6 +15,7 @@
 import express from 'express';
 import * as db from '../db';
 import { apiOf, requireApiKey } from '../api-keys';
+import { canSeeJob, canSeeResume, canSeeResumeId, visibleJobIds } from '../job-access';
 import { h, int, oneOf, str } from './util';
 import { blindLabel, blindOn } from '../blind';
 import { AssessmentError, recordExternal, recordProviderResult } from '../assessments';
@@ -52,9 +53,9 @@ export function apiV1Routes(): express.Router {
   r.get(
     '/v1/jobs',
     h(async (req, res) => {
-      const { org } = apiOf(req);
+      const { org, viewer } = apiOf(req);
       const status = oneOf(req.query.status, ['open', 'closed', 'archived'] as const, 'open');
-      const all = db.listJobs(org.id).map(db.toJobSummary);
+      const all = db.listJobs(org.id).filter((j) => canSeeJob(viewer, j)).map(db.toJobSummary);
       const filtered = req.query.status ? all.filter((j) => j.status === status) : all;
       send(res, {
         items: filtered.map((j) => ({
@@ -77,9 +78,10 @@ export function apiV1Routes(): express.Router {
   r.get(
     '/v1/jobs/:id',
     h(async (req, res) => {
-      const { org } = apiOf(req);
+      const { org, viewer } = apiOf(req);
       const job = db.getJob(org.id, str(req.params.id, 80));
       if (!job) return send(res, { error: 'فرصت شغلی پیدا نشد.', code: 'JOB_NOT_FOUND' }, 404);
+      if (!canSeeJob(viewer, job)) return send(res, { error: 'این فرصت شغلی برای این کلید به اشتراک گذاشته نشده است.', code: 'JOB_FORBIDDEN' }, 403);
       const summary = db.toJobSummary(job);
       send(res, {
         job: {
@@ -103,9 +105,13 @@ export function apiV1Routes(): express.Router {
   r.get(
     '/v1/candidates',
     h(async (req, res) => {
-      const { org } = apiOf(req);
+      const { org, viewer } = apiOf(req);
+      const jobFilter = str(req.query.jobId, 80) || undefined;
+      // The key reads the whole workspace, but the query is still narrowed by the
+      // same helper the browser uses — one rule, two entry points.
       const page = db.queryResumes(org.id, {
-        jobId: str(req.query.jobId, 80) || undefined,
+        jobIds: visibleJobIds(org.id, viewer) ?? undefined,
+        jobId: jobFilter,
         departmentId: str(req.query.departmentId, 80) || undefined,
         q: str(req.query.q, 120) || undefined,
         match: oneOf<MatchFilter>(req.query.match, ['all', 'high', 'review', 'low', 'insufficient'], 'all'),
@@ -142,9 +148,10 @@ export function apiV1Routes(): express.Router {
   r.get(
     '/v1/candidates/:id',
     h(async (req, res) => {
-      const { org } = apiOf(req);
+      const { org, viewer } = apiOf(req);
       const rec = db.getResume(org.id, str(req.params.id, 80));
       if (!rec) return send(res, { error: 'کاندیدا پیدا نشد.', code: 'CANDIDATE_NOT_FOUND' }, 404);
+      if (!canSeeResume(viewer, rec)) return send(res, { error: 'این کاندیدا در آگهی‌ای است که برای این کلید به اشتراک گذاشته نشده.', code: 'JOB_FORBIDDEN' }, 403);
       const job = db.getJob(org.id, rec.jobId);
       const item = db.toListItem(rec);
       send(res, {
@@ -160,9 +167,10 @@ export function apiV1Routes(): express.Router {
     '/v1/candidates/:id/decision',
     requireApiKey('write'),
     h(async (req, res) => {
-      const { key, org } = apiOf(req);
+      const { key, org, viewer } = apiOf(req);
       const rec = db.getResume(org.id, str(req.params.id, 80));
       if (!rec) return send(res, { error: 'کاندیدا پیدا نشد.', code: 'CANDIDATE_NOT_FOUND' }, 404);
+      if (!canSeeResume(viewer, rec)) return send(res, { error: 'این کاندیدا در آگهی‌ای است که برای این کلید به اشتراک گذاشته نشده.', code: 'JOB_FORBIDDEN' }, 403);
       const raw = req.body?.status;
       if (!['approved', 'rejected', 'review', 'none'].includes(raw)) {
         return send(res, { error: 'وضعیت باید approved، rejected، review یا none باشد.', code: 'INVALID_STATUS' }, 400);
@@ -186,9 +194,12 @@ export function apiV1Routes(): express.Router {
   r.get(
     '/v1/assessments/:id',
     h(async (req, res) => {
-      const { org } = apiOf(req);
+      const { org, viewer } = apiOf(req);
       const row = db.getAssessment(org.id, str(req.params.id, 80));
       if (!row) return send(res, { error: 'آزمون پیدا نشد.', code: 'ASSESSMENT_NOT_FOUND' }, 404);
+      if (!canSeeResumeId(org.id, viewer, row.resumeId)) {
+        return send(res, { error: 'این آزمون برای کاندیدای آگهی‌ای است که با این کلید به اشتراک گذاشته نشده.', code: 'JOB_FORBIDDEN' }, 403);
+      }
       send(res, {
         assessment: {
           id: row.id,

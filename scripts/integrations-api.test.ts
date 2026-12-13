@@ -339,6 +339,18 @@ async function main() {
       sendInvite: false,
     });
     assert(created.status === 200 && created.json.interview?.id, 'an interview is scheduled inside HOVIDA', `${created.status} ${JSON.stringify(created.json?.error || '')}`);
+
+    // A stale interviewer id in the form must stop the booking, not be dropped:
+    // silently booking without that person means they never get an invitation.
+    const stalePanel = await call('POST', '/api/interviews', A, {
+      jobId: job.id,
+      date: future.date,
+      time: '۱۴:۰۰',
+      durationMin: 45,
+      interviewerIds: [(await call('GET', '/api/auth/me', A)).json.user.id, 'usr_does_not_exist'],
+      sendInvite: false,
+    });
+    assert(stalePanel.status === 400, 'a booking with one unknown interviewer is refused', `${stalePanel.status} ${stalePanel.json?.error || ''}`);
     const interview = created.json.interview;
     assert(interview.startsAtISO === future.iso, 'the Jalali date + time is stored as the right instant', interview.startsAtISO);
     assert(interview.startsAtISO.endsWith('T07:00:00.000Z'), '10:30 Tehran is 07:00 UTC (Asia/Tehran = +03:30)', interview.startsAtISO);

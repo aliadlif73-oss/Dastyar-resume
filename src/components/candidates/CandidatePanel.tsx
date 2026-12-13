@@ -596,6 +596,11 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
             )}
           </div>
         )}
+        {record.roleDocVersionAtApply ? (
+          <p className="mt-3 text-[11.5px] text-ink-3 leading-relaxed">
+            این کارجو نسخهٔ {toPersianDigits(record.roleDocVersionAtApply)} سند شغلی را هنگام درخواست دیده است؛ متن همان نسخه در تب «سند شغلی» همان آگهی می‌ماند.
+          </p>
+        ) : null}
         <div className="flex items-center gap-2 mt-4">
           <Button
             size="sm"
@@ -940,7 +945,7 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
                 )}
               </div>
             </section>
-            <ScorecardSection resumeId={record.id} criteria={criteria || []} compact />
+            <ScorecardSection resumeId={record.id} jobId={record.jobId} criteria={criteria || []} compact />
             <CommentsSection resumeId={record.id} />
             <section>
               <SectionTitle icon={ShieldCheck}>دادهٔ شخصی کارجو</SectionTitle>
@@ -1057,6 +1062,7 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
           record={record}
           jobId={record.jobId}
           jobTitle={jobTitle || record.roleTitle || record.departmentName}
+          stages={stages?.map((st) => ({ id: st.id, name: st.name }))}
           onClose={() => setInterviewOpen(false)}
           onScheduled={(_it, updated) => {
             if (updated) onChange?.(updated);

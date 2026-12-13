@@ -42,6 +42,8 @@ const NAV_LABEL: Record<string, string> = {
   automation: 'اتوماسیون جذب',
   video: 'مصاحبهٔ ویدئویی',
   onboarding: 'تحویل پس از استخدام',
+  training: 'آموزش و توسعه',
+  performance: 'مدیریت عملکرد',
   payroll: 'حقوق و دستمزد',
   talent: 'بانک استعداد',
   reports: 'گزارش‌ها',

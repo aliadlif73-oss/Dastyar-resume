@@ -21,12 +21,14 @@ import { friendlySmtpError } from '../mailer';
 import { formatJalaliDate, toPersianDigits } from '../../src/utils/jalali';
 import { tehranJalaliOf } from '../tehran-time';
 import type { CareerSettings, PortalLang, PublicCareersPage, PublicJobDetail, PublicJobSummary } from '../../src/types/careers';
-import type { FeedbackRecommendation, InterviewFeedback, ScorecardSummary } from '../../src/types/pipeline';
+import { publicProfileOf } from '../org-profile';
+import type { FeedbackRecommendation, InterviewFeedback, QuestionNote, ScorecardSummary } from '../../src/types/pipeline';
 import type { Job, ResumeRecord } from '../../src/types/screening';
 import { systemSettings } from '../platform';
 import { markOfferReached, markOutcome, memberByCode, recordReferral } from '../referrals';
 import { blockedByJob, blockedByResume, visibleJobs } from '../job-access';
 import { eeoConfigOf, readEeoInput } from '../eeo';
+import { mergeApplicantIdentity, type FormIdentity } from '../applicant';
 import { mailBrandOf } from '../mail-brand';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -75,6 +77,33 @@ function portalOf(org: { careerLanguages?: string[]; careerDefaultLang?: string 
   return { languages, defaultLang };
 }
 
+/** Bullets the employer typed, one per line, normalised for the public page. */
+function lines(text: string | undefined | null): string[] {
+  return String(text || '')
+    .split('\n')
+    .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 20);
+}
+
+/**
+ * «سند شغلی» as the candidate sees it. Returns `null` rather than an empty shell
+ * when nothing was written, so the portal can print the honest line.
+ */
+function publicRoleDoc(job: Job): PublicJobDetail['roleDoc'] {
+  const doc = job.roleDoc;
+  if (!doc) return null;
+  const out = {
+    responsibilities: lines(doc.responsibilities),
+    requirements: lines(doc.requirements),
+    success90: String(doc.success90 || '').trim().slice(0, 1500),
+    reportsTo: String(doc.reportsTo || '').trim().slice(0, 120),
+    teamSize: doc.teamSize && doc.teamSize > 0 ? Math.round(doc.teamSize) : null,
+  };
+  const filled = out.responsibilities.length || out.requirements.length || out.success90 || out.reportsTo || out.teamSize;
+  return filled ? out : null;
+}
+
 function publicDetail(job: Job): PublicJobDetail {
   const u = job.understanding;
   const requirements = (u?.criteria || [])
@@ -85,6 +114,7 @@ function publicDetail(job: Job): PublicJobDetail {
     ...publicSummary(job),
     description: String(job.extraNotes || u?.plainExplanation || '').slice(0, 4000),
     descriptionEn: job.descriptionEn ? String(job.descriptionEn).slice(0, 4000) : null,
+    roleDoc: publicRoleDoc(job),
     requirements,
     questions: (u?.questions || []).slice(0, 8).map((q) => ({
       id: q.id,
@@ -363,7 +393,13 @@ function noteAttempt(ip: string) {
 }
 
 /** Background screening of a public application; the applicant already got an answer. */
-async function screenApplication(org: { id: string; name: string; departments: any[] }, job: Job, rec: ResumeRecord, fileBase64?: string) {
+async function screenApplication(
+  org: { id: string; name: string; departments: any[] },
+  job: Job,
+  rec: ResumeRecord,
+  fileBase64?: string,
+  identity?: FormIdentity
+) {
   try {
     let text = rec.extractedText || '';
     let attachments;
@@ -393,8 +429,9 @@ async function screenApplication(org: { id: string; name: string; departments: a
     if (db.getResume(org.id, rec.id) !== rec) return;
     rec.extractedText = text.slice(0, 20000);
     db.updateResumeEvaluation(rec, evaluation, 'rerun');
-    // The form is the candidate's own statement: it wins over anything extracted.
-    rec.candidateName = rec.candidateName || null;
+    // The form is the candidate's own statement: it wins over anything the
+    // extractor produced (and must survive a run that found no name at all).
+    mergeApplicantIdentity(rec, identity);
   } catch (err: any) {
     console.error('[careers] screening failed:', err?.message);
     rec.errorMessage = 'بررسی خودکار این درخواست ممکن نشد؛ تیم منابع انسانی آن را دستی بررسی می‌کند.';
@@ -427,6 +464,9 @@ export function careerPublicRoutes() {
         jobs: jobs.map(publicSummary),
         // The optional self-identification block only appears when HR turned it on.
         portal: { ...portalOf(org), eeoEnabled: eeoConfigOf(org).enabled },
+        // Only what the workspace actually wrote: a hollow profile is `null`, so
+        // the portal can hide the block instead of showing an empty shell.
+        profile: publicProfileOf(org.profile).filled ? publicProfileOf(org.profile) : null,
       };
       res.json(page);
     })
@@ -544,6 +584,11 @@ export function careerPublicRoutes() {
       // member; `withoutEeo` strips it from every candidate payload.
       if (eeoConfigOf(org).enabled) record.eeo = readEeoInput(req.body?.eeo);
 
+      // «کدام نسخهٔ سند شغلی» — the number the candidate could have read at the
+      // moment of applying. Stored as a number; the text stays on the job.
+      const docVersions = job.roleDoc?.versions || [];
+      record.roleDocVersionAtApply = docVersions.length ? docVersions[docVersions.length - 1].n : null;
+
       // Statement from the form — authoritative for how to reach the person.
       record.candidateName = name;
       record.contact = { email: email || null, phone: phone || null, city: city || null };
@@ -551,7 +596,10 @@ export function careerPublicRoutes() {
       if (message) record.extractedText = `${record.extractedText}\n\n— یادداشت کارجو:\n${message}`.slice(0, 22000);
 
       // Screening runs after the answer: the candidate never waits on an AI call.
-      void screenApplication(org, job, record, fileBase64);
+      // Hand the typed identity to screening: the evaluation overwrites the whole
+    // identity block, so it has to be put back afterwards — see server/applicant.ts.
+    const formIdentity: FormIdentity = { name, email, phone, city };
+    void screenApplication(org, job, record, fileBase64, formIdentity);
 
       // Confirmation e-mail, only from a mailbox that is really connected.
       let emailed = false;
@@ -823,16 +871,31 @@ export function careerRoutes() {
           return { criterionId, title: titles.get(criterionId)!, score, note: str(c?.note, 300) };
         })
         .filter(Boolean) as InterviewFeedback['criteria'];
-      if (!criteria.length && !notes) {
-        return res.status(400).json({ error: 'دست‌کم امتیاز یک معیار یا یک یادداشت لازم است.' });
-      }
-
       const interviewId = str(req.body?.interviewId, 80) || null;
       if (interviewId) {
         const interview = db.getInterview(org.id, interviewId);
         if (!interview || interview.resumeId !== rec.id) {
           return res.status(400).json({ error: 'این جلسه به این کارجو تعلق ندارد.' });
         }
+      }
+
+      // «پاسخ سؤال‌های خود سازمان»: the note is written against a question the
+      // workspace itself wrote. Only questions of this opening are accepted, and
+      // the question text is copied into the record — HR may reword the bank
+      // tomorrow without silently rewriting what the interviewer wrote today.
+      const questionRows = db.listStageQuestions(org.id, job.id);
+      const questionNotes: QuestionNote[] = (Array.isArray(req.body?.questionNotes) ? req.body.questionNotes : [])
+        .slice(0, 40)
+        .map((raw: any) => {
+          const questionId = str(raw?.questionId, 80);
+          const row = questionRows.find((q) => q.id === questionId);
+          const note = str(raw?.note, 600);
+          if (!row || !note) return null;
+          return { questionId: row.id, stageId: row.stageId, text: row.text, note };
+        })
+        .filter(Boolean) as QuestionNote[];
+      if (!criteria.length && !notes && !questionNotes.length) {
+        return res.status(400).json({ error: 'دست‌کم امتیاز یک معیار، پاسخ یک سؤال، یا یک یادداشت لازم است.' });
       }
 
       const stamp = new Date();
@@ -846,6 +909,7 @@ export function careerRoutes() {
         reviewerName: user.name,
         recommendation,
         criteria,
+        questionNotes,
         notes,
         atISO: stamp.toISOString(),
         atJalali: formatJalaliDate(tehranJalaliOf(stamp), true),

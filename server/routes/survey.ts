@@ -11,6 +11,7 @@ import express from 'express';
 import * as db from '../db';
 import { ctxOf } from '../auth';
 import { blockedByBlind } from '../blind';
+import { blockedByJobId, blockedByResume, canSeeResumeId, canSeeJob } from '../job-access';
 import { h, int, str } from './util';
 import { SurveyError, createInvite, markOpened, publicView, report, sendInvite, submitAnswer } from '../surveys';
 import { formatJalaliDate } from '../../src/utils/jalali';
@@ -33,6 +34,18 @@ function publicUrl(req: express.Request, token: string): string {
 function viewOf(req: express.Request, row: db.SurveyInviteRow): SurveyInvite {
   const { orgId: _o, token, ...rest } = row;
   return { ...rest, url: publicUrl(req, token) };
+}
+
+/**
+ * A candidate-experience answer is one candidate's opinion of one opening, and
+ * the comment is personal. The per-job lock holds here too; a survey with no
+ * candidate attached falls back to its opening.
+ */
+function blockedBySurvey(req: express.Request, res: express.Response, row: db.SurveyInviteRow | null): boolean {
+  if (!row) return false;
+  const { org } = ctxOf(req);
+  const rec = row.resumeId ? db.getResume(org.id, row.resumeId) : null;
+  return rec ? blockedByResume(req, res, rec) : blockedByJobId(req, res, row.jobId);
 }
 
 function fail(res: express.Response, err: unknown) {
@@ -90,10 +103,19 @@ export function surveyRoutes() {
     '/surveys',
     h(async (req, res) => {
       const { org } = ctxOf(req);
-      const items = db
-        .listSurveys(org.id, { jobId: str(req.query.jobId, 80) || undefined, resumeId: str(req.query.resumeId, 80) || undefined })
-        .map((row) => viewOf(req, row));
-      res.json({ items, report: report(org.id) });
+      const viewer = ctxOf(req).user;
+      const visibleRows = (rows: db.SurveyInviteRow[]) =>
+        rows.filter((row) =>
+          row.resumeId ? canSeeResumeId(org.id, viewer, row.resumeId) : !row.jobId || canSeeJob(viewer, db.getJob(org.id, row.jobId))
+        );
+      const all = visibleRows(
+        db.listSurveys(org.id, { jobId: str(req.query.jobId, 80) || undefined, resumeId: str(req.query.resumeId, 80) || undefined })
+      );
+      const items = all.map((row) => viewOf(req, row));
+      // The roll-up is counted over the same rows this person may read, so the
+      // totals cannot describe surveys whose comments stay hidden.
+      const visible = new Set(items.map((i) => i.id));
+      res.json({ items, report: report(org.id, null, { onlyIds: visible }) });
     })
   );
 
@@ -103,7 +125,14 @@ export function surveyRoutes() {
       const { org } = ctxOf(req);
       const range = str(req.query.range, 10);
       const days = range === 'all' ? null : Math.max(1, int(range, 365));
-      res.json({ report: report(org.id, days) });
+      const viewer = ctxOf(req).user;
+      const visible = new Set(
+        db
+          .listSurveys(org.id)
+          .filter((row) => (row.resumeId ? canSeeResumeId(org.id, viewer, row.resumeId) : !row.jobId || canSeeJob(viewer, db.getJob(org.id, row.jobId))))
+          .map((row) => row.id)
+      );
+      res.json({ report: report(org.id, days, { onlyIds: visible }) });
     })
   );
 
@@ -112,6 +141,7 @@ export function surveyRoutes() {
     '/surveys',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (req.body?.resumeId && blockedByResume(req, res, db.getResume(org.id, str(req.body.resumeId, 80)))) return;
       if (blockedByBlind(org, res)) return;
       try {
         const row = createInvite(org.id, user, {
@@ -134,6 +164,7 @@ export function surveyRoutes() {
       const { org, user } = ctxOf(req);
       const row = db.getSurvey(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'نظرسنجی پیدا نشد.' });
+      if (blockedBySurvey(req, res, row)) return;
       try {
         const result = await sendInvite(org.id, row.id, publicUrl(req, row.token), user);
         res.json({ survey: viewOf(req, result.survey), emailed: result.emailed, emailError: result.emailError });
@@ -149,6 +180,7 @@ export function surveyRoutes() {
       const { org } = ctxOf(req);
       const row = db.getSurvey(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'نظرسنجی پیدا نشد.' });
+      if (blockedBySurvey(req, res, row)) return;
       if (row.status === 'answered') return res.status(409).json({ error: 'این نظرسنجی پاسخ داده شده و قابل لغو نیست.' });
       const stamp = new Date();
       const next = db.saveSurvey({
@@ -167,6 +199,7 @@ export function surveyRoutes() {
       const { org } = ctxOf(req);
       const row = db.getSurvey(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'نظرسنجی پیدا نشد.' });
+      if (blockedBySurvey(req, res, row)) return;
       const answeredAt = row.answeredAtISO ? formatJalaliDate(tehranJalaliOf(new Date(row.answeredAtISO)), true) : null;
       res.json({ survey: viewOf(req, row), answeredAtJalali: answeredAt });
     })

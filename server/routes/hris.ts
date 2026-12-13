@@ -6,7 +6,7 @@
  * route ever invents a value payroll expects (an empty cell stays empty).
  */
 import express from 'express';
-import { actorOf, ctxOf } from '../auth';
+import { actorOf, ctxOf, requireRole } from '../auth';
 import { blockedByBlind } from '../blind';
 import * as db from '../db';
 import { HrisError, mappingOf, normalizeMapping, pushRoster, rosterFor, saveEndpoint, toCsv } from '../hris';
@@ -40,6 +40,10 @@ export function hrisRoutes() {
   /** Column names are HR's, not ours: rename, reorder (by field order) or drop. */
   r.patch(
     '/hris/mapping',
+    // The column names are the shape of the file that goes to payroll. A member
+    // reads the roster; renaming or dropping its columns is the admin's call,
+    // exactly like the receiver URL and the push itself.
+    requireRole('admin'),
     h(async (req, res) => {
       const { org } = ctxOf(req);
       if (blockedByBlind(org, res)) return;

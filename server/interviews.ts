@@ -7,6 +7,7 @@
  * sends the invitation (with an .ics) whenever Google could not.
  */
 import * as db from './db';
+import { canSeeJob, canSeeResume, type Viewer } from './job-access';
 import type { OrgPublic, UserPublic } from '../src/types/app';
 import { friendlySmtpError, isEmailConfigured, sendMail } from './mailer';
 import { buildInviteIcs, CalendarError, accessTokenFor, createEvent } from './gcal';
@@ -49,6 +50,8 @@ export async function bookInterview(input: {
   org: OrgPublic;
   user: UserPublic | { id: string; name: string };
   body: any;
+  /** The signed-in person, when there is one: a scheduling-link booking passes null. */
+  viewer?: Viewer;
 }): Promise<BookInterviewResult> {
   const { org, user } = input;
   const body = input.body || {};
@@ -69,13 +72,27 @@ export async function bookInterview(input: {
     throw new InterviewInputError('زمان جلسه در گذشته است؛ یک زمان آینده انتخاب کنید.', 400);
   }
 
+  // Narrowing an opening narrows the meetings in it: booking, moving or canceling
+  // one is an act on that opening. The actor is `null` for the candidate-facing
+  // scheduling link, which is authorized by its token instead.
+  const actorViewer = input.viewer;
+  if (actorViewer && !canSeeJob(actorViewer, job)) {
+    throw new InterviewInputError('این فرصت شغلی برای شما به اشتراک گذاشته نشده است.', 403);
+  }
+  if (actorViewer && rec && !canSeeResume(actorViewer, rec)) {
+    throw new InterviewInputError('این فرصت شغلی برای شما به اشتراک گذاشته نشده است.', 403);
+  }
+
   const interviewerIds: string[] = Array.isArray(body?.interviewerIds)
     ? body.interviewerIds.filter((x: unknown): x is string => typeof x === 'string').slice(0, 12)
     : [];
   const members = db.listMembers(org.id);
   const interviewers = members.filter((m) => interviewerIds.includes(m.id));
-  if (interviewerIds.length && !interviewers.length) {
-    throw new InterviewInputError('مصاحبه‌گر انتخاب‌شده در این فضای کاری پیدا نشد.', 400);
+  // Every chosen id must be a real member, not just «at least one». A stale id in
+  // the form used to be dropped silently: the meeting was booked without that
+  // interviewer, and nobody was told — the person simply never got an invitation.
+  if (interviewerIds.length && interviewers.length !== new Set(interviewerIds).size) {
+    throw new InterviewInputError('یکی از مصاحبه‌گرهای انتخاب‌شده در این فضای کاری نیست؛ فهرست را دوباره بارگذاری کنید.', 400);
   }
 
   const titleInput = str(body?.title, 160);

@@ -13,6 +13,7 @@ import express from 'express';
 import * as db from '../db';
 import { ctxOf, requireRole } from '../auth';
 import { blockedByBlind } from '../blind';
+import { blockedByResume } from '../job-access';
 import { h, str } from './util';
 import {
   BackgroundError,
@@ -136,8 +137,11 @@ export function backgroundRoutes() {
     '/background/:resumeId',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      // The status of a criminal-record check still says what kind of check it is.
+      const resumeId = str(req.params.resumeId, 80);
+      if (blockedByResume(req, res, db.getResume(org.id, resumeId))) return;
       try {
-        res.json(payloadOf(org.id, str(req.params.resumeId, 80), { role: user.role }, originOf(req)));
+        res.json(payloadOf(org.id, resumeId, { role: user.role }, originOf(req)));
       } catch (err) {
         fail(res, err);
       }

@@ -189,6 +189,10 @@ async function main() {
     const M = (await call('POST', '/api/auth/login', null, { email: 'hossein@company.ir', password: 'Password12345' })).json.token as string;
     assert(member.status === 201 && Boolean(M), 'a workspace with two members is ready');
 
+    // An admin (not the owner) exists, so «who may grant admin» can be tested.
+    await call('POST', '/api/org/members', A, { name: 'مدیر دوم', email: 'admin2@company.ir', password: 'Password12345', role: 'admin' });
+    const ADMIN2 = (await call('POST', '/api/auth/login', null, { email: 'admin2@company.ir', password: 'Password12345' })).json.token as string;
+
     // ------------------------------------------------------------ baseline --
     const s0 = await call('GET', '/api/org/sso', A);
     assert(s0.status === 200 && s0.json.sso.enabled === false, 'SSO starts unconfigured');
@@ -336,6 +340,21 @@ async function main() {
     await call('PUT', '/api/org/sso', A, { issuer: mock.issuer, clientId: 'hovida', domains: ['company.ir'], autoJoin: true, requireSso: false });
     const passwordBack = await call('POST', '/api/auth/login', null, { email: 'owner@company.ir', password: 'Password12345' });
     assert(passwordBack.status === 200, 'turning the requirement off restores password login');
+
+    // ------------------------------------------- who may auto-grant admin ----
+    // The default role is applied to anyone the IdP authenticates, so «admin»
+    // here is a standing grant to a whole domain. Only the owner may set it.
+    const asOwner = await call('PUT', '/api/org/sso', A, { issuer: mock.issuer, clientId: 'hovida', domains: ['company.ir'], defaultRole: 'admin' });
+    assert(asOwner.status === 200 && asOwner.json.sso.defaultRole === 'admin', 'the owner may set the default role to admin');
+    const asAdmin = await call('PUT', '/api/org/sso', ADMIN2, { issuer: mock.issuer, clientId: 'hovida', domains: ['company.ir'], defaultRole: 'member' });
+    assert(asAdmin.status === 200, 'an admin may still set the default role to member', String(asAdmin.status));
+    const adminTryAdmin = await call('PUT', '/api/org/sso', ADMIN2, { issuer: mock.issuer, clientId: 'hovida', domains: ['company.ir'], defaultRole: 'admin' });
+    assert(
+      adminTryAdmin.status === 403 && adminTryAdmin.json.code === 'OWNER_REQUIRED',
+      'an admin cannot make everyone who signs in an admin',
+      String(adminTryAdmin.status)
+    );
+    await call('PUT', '/api/org/sso', A, { issuer: mock.issuer, clientId: 'hovida', domains: ['company.ir'], defaultRole: 'member' });
 
     // ------------------------------------------------------------ storage ---
     const s1 = await call('GET', '/api/org/sso', A);

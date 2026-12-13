@@ -11,6 +11,7 @@ import express from 'express';
 import * as db from '../db';
 import { ctxOf, requireRole } from '../auth';
 import { blockedByBlind } from '../blind';
+import { blockedByResume, canSeeResumeId } from '../job-access';
 import { h, str } from './util';
 import {
   CodingError,
@@ -31,6 +32,16 @@ function originOf(req: express.Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
   const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
   return `${proto}://${host}`;
+}
+
+/**
+ * A code challenge is answered by one candidate, for one opening. The same
+ * per-job lock applies: a member without access to the opening must not reach
+ * the invitation, its score, or its reviewer note.
+ */
+function blockedByCodeInvite(req: express.Request, res: express.Response, row: db.CodeInviteRow | null): boolean {
+  if (!row) return false;
+  return blockedByResume(req, res, db.getResume(ctxOf(req).org.id, row.resumeId));
 }
 
 function fail(res: express.Response, err: unknown) {
@@ -112,7 +123,10 @@ export function codingRoutes() {
     '/code/invites',
     h(async (req, res) => {
       const { org } = ctxOf(req);
-      const items = db.listCodeInvites(org.id, { resumeId: str(req.query?.resumeId, 80) || undefined }).map((row) => inviteView(originOf(req), row));
+      const items = db
+        .listCodeInvites(org.id, { resumeId: str(req.query?.resumeId, 80) || undefined })
+        .filter((row) => canSeeResumeId(org.id, ctxOf(req).user, row.resumeId))
+        .map((row) => inviteView(originOf(req), row));
       res.json({ items });
     })
   );
@@ -123,6 +137,7 @@ export function codingRoutes() {
     (req, res) => {
       const { org, user } = ctxOf(req);
       const rec = db.getResume(org.id, str(req.body?.resumeId, 80));
+      if (blockedByResume(req, res, rec)) return;
       if (blockedByBlind(org, res)) return;
       try {
         const row = createInvite(org.id, { id: user.id, name: user.name }, { resumeId: rec?.id, challengeId: req.body?.challengeId });
@@ -138,6 +153,7 @@ export function codingRoutes() {
     requireRole('member'),
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByCodeInvite(req, res, db.getCodeInvite(org.id, str(req.params.id, 80)))) return;
       try {
         const row = await sendInvite(org.id, str(req.params.id, 80), originOf(req), { id: user.id, name: user.name });
         res.json({ invite: inviteView(originOf(req), row) });
@@ -152,6 +168,7 @@ export function codingRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByCodeInvite(req, res, db.getCodeInvite(org.id, str(req.params.id, 80)))) return;
       try {
         const row = cancel(org.id, str(req.params.id, 80), { id: user.id, name: user.name });
         res.json({ invite: inviteView(originOf(req), row) });
@@ -166,6 +183,7 @@ export function codingRoutes() {
     '/code/invites/:id',
     h(async (req, res) => {
       const { org } = ctxOf(req);
+      if (blockedByCodeInvite(req, res, db.getCodeInvite(org.id, str(req.params.id, 80)))) return;
       try {
         const row = inviteOf(org.id, str(req.params.id, 80));
         const challenge = findChallenge(row.challengeId);

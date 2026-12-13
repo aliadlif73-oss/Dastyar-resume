@@ -15,6 +15,7 @@ import express from 'express';
 import * as db from '../db';
 import { ctxOf, requireRole } from '../auth';
 import { blockedByBlind } from '../blind';
+import { blockedByJobId, blockedByResume, canSeeResumeId } from '../job-access';
 import { h, str } from './util';
 import {
   PsychError,
@@ -34,6 +35,16 @@ import {
 } from '../psychometrics';
 import { MIN_NORM_N, SMALL_GROUP } from '../../src/types/psychometrics';
 import { codingOriginOf } from './coding';
+
+/**
+ * A personality result belongs to one candidate and one opening. Small-group
+ * suppression stops the numbers leaking sideways; this stops them leaking to
+ * somebody who cannot open the opening at all.
+ */
+function blockedByPsychInvite(req: express.Request, res: express.Response, row: db.PsychInviteRow | null): boolean {
+  if (!row) return false;
+  return blockedByResume(req, res, db.getResume(ctxOf(req).org.id, row.resumeId));
+}
 
 function fail(res: express.Response, err: unknown) {
   if (err instanceof PsychError) return res.status(err.status).json({ error: err.message, code: err.code });
@@ -129,6 +140,7 @@ export function psychRoutes() {
       const { org } = ctxOf(req);
       const items = db
         .listPsychInvites(org.id, { resumeId: str(req.query?.resumeId, 80) || undefined, jobId: str(req.query?.jobId, 80) || undefined })
+        .filter((row) => canSeeResumeId(org.id, ctxOf(req).user, row.resumeId))
         .map((row) => inviteView(codingOriginOf(req), row));
       res.json({ items });
     })
@@ -139,6 +151,7 @@ export function psychRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByResume(req, res, db.getResume(org.id, str(req.body?.resumeId, 80)))) return;
       if (blockedByBlind(org, res)) return;
       try {
         const row = createInvite(org.id, { id: user.id, name: user.name }, { resumeId: req.body?.resumeId });
@@ -154,6 +167,7 @@ export function psychRoutes() {
     requireRole('member'),
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByPsychInvite(req, res, db.getPsychInvite(org.id, str(req.params.id, 80)))) return;
       try {
         const row = await sendInvite(org.id, str(req.params.id, 80), codingOriginOf(req), { id: user.id, name: user.name });
         res.json({ invite: inviteView(codingOriginOf(req), row) });
@@ -168,6 +182,7 @@ export function psychRoutes() {
     requireRole('member'),
     (req, res) => {
       const { org, user } = ctxOf(req);
+      if (blockedByPsychInvite(req, res, db.getPsychInvite(org.id, str(req.params.id, 80)))) return;
       try {
         const row = cancel(org.id, str(req.params.id, 80), { id: user.id, name: user.name });
         res.json({ invite: inviteView(codingOriginOf(req), row) });
@@ -184,6 +199,7 @@ export function psychRoutes() {
       const { org } = ctxOf(req);
       const row = db.getPsychInvite(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'آزمون پیدا نشد.' });
+      if (blockedByPsychInvite(req, res, row)) return;
       res.json({
         invite: inviteView(codingOriginOf(req), row),
         reading: PSYCH_SCALES.map((s) => ({ id: s.id, label: s.label, high: s.high, low: s.low })),
@@ -244,8 +260,10 @@ export function psychRoutes() {
     '/psych/report',
     h(async (req, res) => {
       const { org } = ctxOf(req);
+      const reportJobId = str(req.query?.jobId, 80);
+      if (blockedByJobId(req, res, reportJobId)) return;
       try {
-        res.json({ report: groupReport(org.id, str(req.query?.jobId, 80)) });
+        res.json({ report: groupReport(org.id, reportJobId) });
       } catch (err) {
         fail(res, err);
       }

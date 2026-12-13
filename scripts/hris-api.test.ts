@@ -174,7 +174,12 @@ async function main() {
     const board = (await call('GET', `/api/jobs/${job.id}/board`, A)).json;
     const hiredStage = board.stages.find((s: any) => s.kind === 'hired');
     await call('POST', `/api/resumes/${rec.id}/stage`, A, { stageId: hiredStage.id });
-    const plan = await call('POST', '/api/onboarding', A, { resumeId: rec.id, startDateJalali: '۱۴۰۵/۰۹/۱۰' });
+    // A start date ten days from today, not a fixed Jalali string: a hard-coded
+    // date silently turns into «past» and then «upcoming» cannot be counted.
+    const startDay = await import('../src/utils/jalali');
+    const day = startDay.addJalaliDays(startDay.getTodayJalali(), 10);
+    const future = startDay.toJalaliDateString(day.year, day.month, day.day);
+    const plan = await call('POST', '/api/onboarding', A, { resumeId: rec.id, startDateJalali: future });
     assert(plan.status === 200 || plan.status === 201, 'a handoff plan is created for the hire', `${plan.status} ${JSON.stringify(plan.json?.error || '')}`);
     assert(plan.json.plan.employeeCode === 'H-0001', 'the plan carries a payroll code', String(plan.json.plan.employeeCode));
 
@@ -185,7 +190,7 @@ async function main() {
     assert(row.fullName === 'نگار رضایی', 'the name comes from the candidate record');
     assert(row.firstName === 'نگار' && row.lastName === 'رضایی', 'and is split for systems that want two columns');
     assert(row.jobTitle === 'حسابدار ارشد' && row.departmentName === dept.name, 'job and department come from the posting');
-    assert(row.startDateJalali === '۱۴۰۵/۰۹/۱۰', 'the Jalali start date is the one HR typed', row.startDateJalali);
+    assert(row.startDateJalali === future, 'the Jalali start date is the one HR typed', row.startDateJalali);
     assert(one.json.counts.upcoming === 1, 'a start date in the future is counted as upcoming', String(one.json.counts.upcoming));
     assert(row.baseSalary === null, 'with no signed offer, salary stays empty — never guessed');
     assert(one.json.counts.missingSalary === 1, 'and the gap is counted for HR');
@@ -214,6 +219,9 @@ async function main() {
     assert((await call('GET', '/api/hris', M)).status === 200, 'a member may read the roster');
     assert((await call('PUT', '/api/hris/endpoint', M, { url: 'https://payroll.example.ir/hook' })).status === 403, 'but only an admin sets the receiver');
     assert((await call('POST', '/api/hris/push', M, {})).status === 403, 'and only an admin sends salaries out');
+    assert((await call('PATCH', '/api/hris/mapping', M, { mapping: { fullName: 'نام خودم' } })).status === 403, 'and only an admin renames or drops the payroll columns');
+    const keptColumns = (await call('GET', '/api/hris', M)).json.mapping;
+    assert(keptColumns.fullName === 'نام کامل', 'the member\'s refusal left the real columns alone', keptColumns.fullName);
 
     // ------------------------------------------------------------ endpoint --
     assert((await call('POST', '/api/hris/push', A, {})).json.code === 'HRIS_NOT_CONFIGURED', 'pushing before a receiver exists is refused honestly');
@@ -265,7 +273,7 @@ async function main() {
     // --------------------------------------------------------------- salary --
     const offer = await call('POST', '/api/offers', A, {
       resumeId: rec.id,
-      terms: { title: 'حسابدار ارشد', startDate: '۱۴۰۵/۰۹/۱۰', salaryAmount: 61000000, salaryPeriod: 'monthly', location: 'تهران — حضوری', employmentType: 'تمام‌وقت' },
+      terms: { title: 'حسابدار ارشد', startDate: future, salaryAmount: 61000000, salaryPeriod: 'monthly', location: 'تهران — حضوری', employmentType: 'تمام‌وقت' },
     });
     assert(offer.status === 201, 'an offer is written for the hire', String(offer.status));
     const smtpPort = (smtp.server.address() as any).port;
