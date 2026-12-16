@@ -1,0 +1,20 @@
+name: Hovida pilot
+on:
+  push:
+    branches: [qa/hovida-pilot-1cb0e71]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: ./node_modules/.bin/tsx scripts/pilot.test.ts
