@@ -726,6 +726,9 @@ async function main() {
     assert(scoped.json.sourcing.orgDailyLimit === usedToday, 'workspace ceiling is configurable');
     const localBlock = await call('POST', '/api/sourcing/searches', A, { departmentId: deptForSearch.id, prompt: 'حسابدار', brief: apifyBrief });
     assert(localBlock.status === 429 && !localBlock.json.usage.globalExhausted && apifyRuns.length === 2, 'workspace ceiling enforced before billing');
+    assert((await call('DELETE', '/api/sourcing/searches/' + failing.json.search.id, A)).status === 200, 'a workspace can remove its search history');
+    const afterRemoval = (await call('GET', '/api/integrations/status', A)).json.sourcing.usage;
+    assert(afterRemoval.today === usedToday && afterRemoval.remaining === 0, 'removing history cannot refund a provider run');
     const otherUsage = (await call('GET', '/api/integrations/status', C)).json.sourcing.usage;
     assert(otherUsage.today === 0 && otherUsage.remaining === usedToday, 'second workspace has its own untouched allowance');
 
