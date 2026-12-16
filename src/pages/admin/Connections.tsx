@@ -46,6 +46,7 @@ function SourcingCard({ data, setData }: { data: ConnectionsPayload; setData: (d
   const [actorId, setActorId] = useState(c.actorId);
   const [token, setToken] = useState('');
   const [providerLabel, setProviderLabel] = useState(c.providerLabel === 'LinkedIn' ? '' : c.providerLabel);
+  const [orgDailyLimit, setOrgDailyLimit] = useState(String(c.orgDailyLimit ?? 5));
   const [dailyLimit, setDailyLimit] = useState(String(c.dailyLimit ?? 20));
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -57,8 +58,9 @@ function SourcingCard({ data, setData }: { data: ConnectionsPayload; setData: (d
     setEndpointUrl(c.source === 'admin' ? c.endpointUrl : '');
     setActorId(c.actorId);
     setProviderLabel(c.providerLabel === 'LinkedIn' ? '' : c.providerLabel);
+    setOrgDailyLimit(String(c.orgDailyLimit ?? 5));
     setDailyLimit(String(c.dailyLimit ?? 20));
-  }, [c.source, c.endpointUrl, c.kind, c.actorId, c.providerLabel, c.dailyLimit]);
+  }, [c.source, c.endpointUrl, c.kind, c.actorId, c.providerLabel, c.dailyLimit, c.orgDailyLimit]);
 
   const save = async () => {
     setSaving(true);
@@ -70,7 +72,8 @@ function SourcingCard({ data, setData }: { data: ConnectionsPayload; setData: (d
         actorId: actorId.trim() || undefined,
         token: token.trim() || undefined,
         providerLabel,
-        dailyLimit: Number(dailyLimit) || 0,
+        dailyLimit: dailyLimit.trim() ? Number(dailyLimit) : -1,
+        orgDailyLimit: orgDailyLimit.trim() ? Number(orgDailyLimit) : -1,
       });
       setData(next);
       setToken('');
@@ -204,7 +207,18 @@ function SourcingCard({ data, setData }: { data: ConnectionsPayload; setData: (d
           hint="در صفحهٔ «جذب و منبع‌یابی» به کاربر نشان داده می‌شود."
         />
         <TextInput
-          label="سقف جست‌وجوی روزانه"
+          label="سقف روزانه هر سازمان"
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={500}
+          value={orgDailyLimit}
+          onChange={(e) => setOrgDailyLimit(e.target.value)}
+          error={error?.field === 'orgDailyLimit' ? error.message : undefined}
+          hint="پیش‌فرض ۵ جست‌وجو برای هر سازمان است. صفر محدودیت سازمان را برمی‌دارد. سقف کل سامانه همچنان اعمال می‌شود."
+        />
+        <TextInput
+          label="سقف جست‌وجوی روزانه کل سامانه"
           type="number"
           inputMode="numeric"
           min={0}

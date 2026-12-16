@@ -3,10 +3,10 @@
  * through `wrangler dev`) — no Docker or Cloudflare account needed:
  *  - the edge router (cloudflare/router.ts): visitor IP, platform errors → a
  *    Persian JSON 503, bundles (404 instead of the HTML shell, year-long cache)
- *  - the R2 storage handler (cloudflare/storage-handler.ts) against the
+ *  - the D1 storage handler (cloudflare/d1-storage-handler.ts) against the
  *    server's remote driver: conditional writes, checksums, paging, streams
  *  - the whole path: browser → edge Worker with the production assets
- *    settings (SPA, _headers, .assetsignore) → Node server in remote mode → R2
+ *    settings (SPA, _headers, .assetsignore) → Node server in remote mode → D1
  *    handler: the API smoke test, persistence across a server restart, and a
  *    friendly answer while the server is down
  * Run with: npm run build && npx tsx scripts/cloudflare.test.ts
@@ -166,7 +166,7 @@ async function main() {
   const prep = spawnSync(process.execPath, ['scripts/cloudflare/prepare-assets.mjs'], { cwd: ROOT, encoding: 'utf8' });
   assert(prep.status === 0 && fs.existsSync('dist/_headers') && fs.readFileSync('dist/.assetsignore', 'utf8').includes('server.cjs'), 'build:cloudflare adds _headers and .assetsignore to dist/');
 
-  const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-cf-r2-'));
+  const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-cf-d1-'));
   const sPort = await freePort();
   const nPort = await freePort();
   const ePort = await freePort();
@@ -174,42 +174,44 @@ async function main() {
   let node: Proc | null = null;
   let edge: Proc | null = null;
   try {
+    const migrate = spawnSync(WRANGLER, ['d1', 'migrations', 'apply', 'DB', '--local', '--config', 'scripts/cloudflare/wrangler.storage-dev.jsonc', '--persist-to', persist], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, CI: 'true' } });
+    if (migrate.status !== 0) throw new Error(migrate.stdout + migrate.stderr);
     storageDev = await wranglerDev('scripts/cloudflare/wrangler.storage-dev.jsonc', sPort, ['--persist-to', persist]);
     const S = `http://127.0.0.1:${sPort}`;
 
-    // ------------------------------------------ R2 handler conformance ----
-    const r2 = new RemoteStorage(S);
-    const w1 = await r2.put('hovida-store.json', '{"v":1}', { ifNoneMatch: '*' });
+    // ------------------------------------------ D1 handler conformance ----
+    const d1 = new RemoteStorage(S);
+    const w1 = await d1.put('hovida-store.json', '{"v":1}', { ifNoneMatch: '*' });
     let refused = false;
     try {
-      await r2.put('hovida-store.json', '{"v":"x"}', { ifNoneMatch: '*' });
+      await d1.put('hovida-store.json', '{"v":"x"}', { ifNoneMatch: '*' });
     } catch (e) {
       refused = e instanceof PreconditionFailedError;
     }
-    assert(Boolean(w1.etag) && refused, 'R2 handler: create-only write, then 412 for an existing key');
+    assert(Boolean(w1.etag) && refused, 'D1 handler: create-only write, then 412 for an existing key');
     await sleep(1100);
-    const w2 = await r2.put('hovida-store.json', '{"v":2}', { ifMatch: w1.etag });
+    const w2 = await d1.put('hovida-store.json', '{"v":2}', { ifMatch: w1.etag });
     let stale = false;
     try {
-      await r2.put('hovida-store.json', '{"v":"old"}', { ifMatch: w1.etag });
+      await d1.put('hovida-store.json', '{"v":"old"}', { ifMatch: w1.etag });
     } catch (e) {
       stale = e instanceof PreconditionFailedError;
     }
-    assert(Boolean(w2.etag) && stale && (await r2.get('hovida-store.json'))?.body.toString() === '{"v":2}', 'R2 handler: conditional write on the current version; an old version is refused');
+    assert(Boolean(w2.etag) && stale && (await d1.get('hovida-store.json'))?.body.toString() === '{"v":2}', 'D1 handler: conditional write on the current version; an old version is refused');
     const head = await fetch(`${S}/v1/o/hovida-store.json`, { method: 'HEAD' });
     const md5 = crypto.createHash('md5').update('{"v":2}').digest('hex');
-    assert(head.headers.get('x-hovida-md5') === md5 && head.headers.get('x-hovida-size') === '7', 'R2 handler: HEAD reports size and MD5 (lost-answer recovery)');
-    for (let i = 0; i < 30; i++) await r2.put(`resumes/o1/j${i % 3}/r${i}.pdf`, Buffer.alloc(200 + i, i));
-    assert((await r2.list('resumes/o1/')).length === 30 && (await r2.usage('resumes/')).objects === 30, 'R2 handler: listing and usage');
+    assert(head.headers.get('x-hovida-md5') === md5 && head.headers.get('x-hovida-size') === '7', 'D1 handler: HEAD reports size and MD5 (lost-answer recovery)');
+    for (let i = 0; i < 30; i++) await d1.put(`resumes/o1/j${i % 3}/r${i}.pdf`, Buffer.alloc(200 + i, i));
+    assert((await d1.list('resumes/o1/')).length === 30 && (await d1.usage('resumes/')).objects === 30, 'D1 handler: listing and usage');
     const big = Buffer.alloc(5 * 1024 * 1024, 7);
-    await r2.put('resumes/o1/big.pdf', big);
-    const got = await r2.openStream('resumes/o1/big.pdf');
+    await d1.put('resumes/o1/big.pdf', big);
+    const got = await d1.openStream('resumes/o1/big.pdf');
     let n = 0;
     for await (const c of got!.stream) n += (c as Buffer).length;
-    assert(n === big.length && got!.size === big.length, 'R2 handler: a 5 MB file streams in and out');
-    assert((await r2.deletePrefix('resumes/o1/')) === 31 && (await r2.list('resumes/')).length === 0, 'R2 handler: delete a whole folder');
-    assert((await fetch(`${S}/v1/o/..%2Fsecret`)).status === 400, 'R2 handler: unsafe keys are refused');
-    await r2.delete('hovida-store.json');
+    assert(n === big.length && got!.size === big.length, 'D1 handler: a 5 MB file streams in and out');
+    assert((await d1.deletePrefix('resumes/o1/')) === 31 && (await d1.list('resumes/')).length === 0, 'D1 handler: delete a whole folder');
+    assert((await fetch(`${S}/v1/o/..%2Fsecret`)).status === 400, 'D1 handler: unsafe keys are refused');
+    await d1.delete('hovida-store.json');
 
     // ---------------------------------------------------- the full path ----
     node = await startNode(nPort, S);
@@ -240,7 +242,7 @@ async function main() {
     const smoke = spawnSync(process.execPath, ['scripts/smoke.mjs'], { cwd: ROOT, env: { ...process.env, BASE: E }, encoding: 'utf8', timeout: 180_000 });
     const passed = (smoke.stdout.match(/^PASS/gm) || []).length;
     const failed = (smoke.stdout.match(/^FAIL/gm) || []).length;
-    assert(smoke.status === 0 && failed === 0 && passed > 50, 'edge: the full API smoke test passes through Worker → server → R2', `${passed} passed, ${failed} failed`);
+    assert(smoke.status === 0 && failed === 0 && passed > 50, 'edge: the full API smoke test passes through Worker → server → D1', `${passed} passed, ${failed} failed`);
 
     // A workspace created through the edge survives a server restart (new container, empty disk).
     const call = async (method: string, url: string, body?: unknown, token?: string) => {
@@ -273,7 +275,7 @@ async function main() {
     assert(down.status === 503 && dj.code === 'SERVER_STARTING' && /راه‌اندازی/.test(dj.error || ''), 'edge: while the server is down the app gets a Persian JSON 503');
     node = await startNode(nPort, S);
     const back = await call('POST', '/api/auth/login', { email: 'cf-admin@example.com', password: 'CfAdmin12345' });
-    assert(back.status === 200 && back.json.org.name === 'آزمون ابری', 'edge: after a restart the workspace is loaded back from R2');
+    assert(back.status === 200 && back.json.org.name === 'آزمون ابری', 'edge: after a restart the workspace is loaded back from D1');
   } finally {
     await stop(edge);
     await stop(node);

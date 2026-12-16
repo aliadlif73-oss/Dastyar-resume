@@ -70,6 +70,7 @@ interface StoredSourcingConnection {
   providerLabel: string;
   /** «سقف جست‌وجوی روزانه» — 0 means no cap. Counted across all workspaces. */
   dailyLimit: number;
+  orgDailyLimit: number;
   updatedAtISO: string;
   updatedBy: string;
   lastTestAtISO: string | null;
@@ -221,6 +222,7 @@ function normalizeSourcingConn(raw: any): StoredSourcingConnection | null {
     tokenHint: text(raw.tokenHint, 40),
     providerLabel: text(raw.providerLabel, 80).trim() || 'LinkedIn Talent API',
     dailyLimit: raw.dailyLimit === undefined ? DEFAULT_DAILY_LIMIT : clampLimit(raw.dailyLimit),
+    orgDailyLimit: raw.orgDailyLimit === undefined ? DEFAULT_ORG_LIMIT : clampLimit(raw.orgDailyLimit, DEFAULT_ORG_LIMIT),
     updatedAtISO: text(raw.updatedAtISO, 40) || new Date().toISOString(),
     updatedBy: text(raw.updatedBy, 120),
     lastTestAtISO: text(raw.lastTestAtISO, 40) || null,
@@ -636,6 +638,7 @@ export interface SourcingConnection {
   providerLabel: string;
   /** «سقف جست‌وجوی روزانه» (0 = بی‌سقف). */
   dailyLimit: number;
+  orgDailyLimit: number;
   source: 'admin' | 'env';
 }
 
@@ -650,6 +653,7 @@ export interface GoogleOAuthConnection {
 
 /** Default cap: a careless run should never turn into a surprise invoice. */
 export const DEFAULT_DAILY_LIMIT = 20;
+const DEFAULT_ORG_LIMIT = 5;
 
 const clampLimit = (v: unknown, fallback = DEFAULT_DAILY_LIMIT) => {
   const n = Number(v);
@@ -671,6 +675,7 @@ function envSourcing(): SourcingConnection | null {
     token,
     providerLabel: (process.env.LINKEDIN_PROVIDER_LABEL || 'LinkedIn Talent API').trim() || 'LinkedIn Talent API',
     dailyLimit: Number(process.env.LINKEDIN_DAILY_LIMIT) || 0,
+    orgDailyLimit: clampLimit(process.env.LINKEDIN_ORG_DAILY_LIMIT, DEFAULT_ORG_LIMIT),
     source: 'env',
   };
 }
@@ -701,6 +706,7 @@ export function sourcingConnection(): SourcingConnection | null {
         token,
         providerLabel: stored.providerLabel,
         dailyLimit: stored.dailyLimit ?? DEFAULT_DAILY_LIMIT,
+        orgDailyLimit: stored.orgDailyLimit ?? DEFAULT_ORG_LIMIT,
         source: 'admin',
       };
     }
@@ -762,6 +768,7 @@ export function connectionsPublic(origin: string): ConnectionsPayload {
       endpointUrl: src?.source === 'admin' ? src.endpointUrl : '',
       providerLabel: src?.providerLabel || 'LinkedIn',
       dailyLimit: src?.dailyLimit ?? DEFAULT_DAILY_LIMIT,
+      orgDailyLimit: src?.orgDailyLimit ?? DEFAULT_ORG_LIMIT,
       tokenHint: s.sourcing ? s.sourcing.tokenHint : src ? 'از متغیرهای محیطی سرور' : '',
       updatedAtISO: s.sourcing?.updatedAtISO ?? null,
       updatedBy: s.sourcing?.updatedBy ?? null,
@@ -889,6 +896,7 @@ export function saveSourcingConnection(input: SourcingConnectionInput, actor: st
       previous?.providerLabel ||
       (kind === 'apify' ? 'Apify · HarvestAPI' : 'LinkedIn Talent API'),
     dailyLimit: input.dailyLimit === undefined ? previous?.dailyLimit ?? DEFAULT_DAILY_LIMIT : clampLimit(input.dailyLimit),
+    orgDailyLimit: input.orgDailyLimit === undefined ? previous?.orgDailyLimit ?? DEFAULT_ORG_LIMIT : clampLimit(input.orgDailyLimit, DEFAULT_ORG_LIMIT),
     updatedAtISO: now,
     updatedBy: actor,
     lastTestAtISO: previous?.lastTestAtISO ?? null,

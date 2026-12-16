@@ -256,8 +256,13 @@ async function main() {
     const replayed = await fetch(BASE + replay.json.url);
     assert(replayed.status === 200 && (await replayed.arrayBuffer()).byteLength > 5000, 'and its recording is still playable');
   } finally {
-    child.kill('SIGTERM');
-    fs.rmSync(DATA, { recursive: true, force: true });
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+        child.kill('SIGTERM');
+      });
+    }
+    fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 3 });
   }
 
   console.log(failures ? `\n${failures} FAILED` : '\nALL PASS');

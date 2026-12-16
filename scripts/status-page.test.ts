@@ -315,7 +315,9 @@ async function main() {
     const blindCreate = await call('POST', `/api/resumes/${rec.id}/status-link`, A, {});
     assert(blindCreate.status === 409 && blindCreate.json.code === 'BLIND_REVEAL_REQUIRED', 'blind mode refuses to create a personal link', `${blindCreate.status}`);
     assert((await call('GET', `/api/status/${freshToken}`)).status === 200, 'the candidate’s own page keeps working');
+    const messagesBefore = smtp.messages.length;
     const blindSend = await call('POST', `/api/status-links/${fresh.json.link.id}/send`, A, {});
+    assert(smtp.messages.length === messagesBefore, 'blind mode sends no mail to SMTP');
     assert(blindSend.status === 409 && blindSend.json.code === 'BLIND_REVEAL_REQUIRED', 'blind mode refuses to e-mail a personal link', `${blindSend.status}`);
     await call('PATCH', '/api/org', A, { blindScreening: false });
 

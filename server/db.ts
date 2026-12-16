@@ -2509,12 +2509,12 @@ export function listSearches(orgId: string): SourcingSearchRecord[] {
  * workspace: the Apify token (and its bill) is shared by the whole deployment,
  * so a cap has to be counted the same way.
  */
-export function countSearchesSince(isoStart: string): number {
+export function countSearchesSince(isoStart: string, orgId?: string): number {
   let count = 0;
   for (const row of sourcingSearches.values()) {
     // A CSV import costs nothing and never touches the provider.
     if (row.source === 'csv') continue;
-    if (row.createdAtISO >= isoStart) count += 1;
+    if ((!orgId || row.orgId === orgId) && row.createdAtISO >= isoStart) count += 1;
   }
   return count;
 }
