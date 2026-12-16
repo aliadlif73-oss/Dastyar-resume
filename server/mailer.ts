@@ -139,7 +139,10 @@ function transportFor(settings: NonNullable<OrgSecrets['email']>): Transporter {
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 25_000,
-    ...(settings.port === 587 && !settings.secure ? { requireTLS: true } : {}),
+    // Mailjet's alternate submission port must not fall back to plaintext.
+    ...(!settings.secure && (settings.port === 587 ||
+      (settings.port === 2525 && settings.host === 'in-v3.mailjet.com'))
+      ? { requireTLS: true } : {}),
   });
   // Keep only the newest connection for a workspace's settings.
   for (const [k] of transports) if (k.split('\u0000').slice(0, 4).join() === [settings.host, settings.port, settings.secure, settings.username].join()) transports.delete(k);
