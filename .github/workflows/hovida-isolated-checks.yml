@@ -1,0 +1,40 @@
+name: Hovida isolated product checks
+on:
+  push:
+    branches: [qa/hovida-6afdc18-checks]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Run isolated suites
+        shell: bash
+        run: |
+          failed=0
+          check() {
+            local label=$1
+            shift
+            if timeout 110 "$@" > "$RUNNER_TEMP/$label.log" 2>&1; then
+              echo "PASS: $label"
+            else
+              echo "FAIL: $label"
+              tail -20 "$RUNNER_TEMP/$label.log"
+              failed=1
+            fi
+          }
+          check lint npm run lint
+          check cf-typecheck npm run cf:typecheck
+          for script in scripts/unit.test.ts scripts/duplicates.test.ts scripts/integrations.test.ts scripts/automation.test.ts scripts/ingest.test.ts scripts/behavior.test.ts scripts/keypool.test.ts scripts/server.test.ts scripts/api-timeout.test.ts scripts/storage.test.ts scripts/admin-api.test.ts scripts/integrations-api.test.ts scripts/credentials-api.test.ts scripts/jobposting-api.test.ts scripts/referrals-api.test.ts scripts/job-access.test.ts scripts/branding-api.test.ts scripts/email-brand.test.ts scripts/references.test.ts scripts/coding.test.ts scripts/psychometrics.test.ts scripts/requisitions.test.ts scripts/requisition-chain.test.ts scripts/offer-band.test.ts scripts/portal-langs.test.ts scripts/eeo-api.test.ts scripts/scim-api.test.ts scripts/video-api.test.ts scripts/onboarding.test.ts scripts/performance-api.test.ts scripts/summary-api.test.ts scripts/status-page.test.ts scripts/transcript-api.test.ts scripts/pwa.test.ts scripts/backup.test.ts scripts/cloudflare.test.ts scripts/google-calendar.test.ts scripts/apify-guard.test.ts scripts/automation-api.test.ts scripts/offers-api.test.ts scripts/scheduling-api.test.ts scripts/collab-api.test.ts scripts/developer-api.test.ts scripts/retention-api.test.ts scripts/survey-api.test.ts scripts/twofactor-api.test.ts scripts/blind-api.test.ts scripts/interview-kit-api.test.ts scripts/team-cost-api.test.ts scripts/sso-api.test.ts scripts/assessment-api.test.ts scripts/assessment-marketplace.test.ts scripts/background-check.test.ts scripts/compliance.test.ts scripts/job-requisition.test.ts scripts/hris-api.test.ts scripts/interview-room.test.ts scripts/inbox-api.test.ts scripts/jobboard-api.test.ts; do
+            check "$(basename "$script")" ./node_modules/.bin/tsx "$script"
+          done
+          exit "$failed"
