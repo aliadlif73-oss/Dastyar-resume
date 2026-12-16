@@ -176,6 +176,7 @@ export interface StoreSnapshot {
   aiStats?: unknown;
   /** Talent sourcing searches + their results (LinkedIn-compatible provider). */
   sourcing?: SourcingSearchRecord[];
+  removedSearchUsage?: SearchUsage[];
   /** Scheduled interviews, with their Google Calendar event when one was created. */
   interviews?: InterviewRecordRow[];
   /** What the workspace sent from its own mailbox. */
@@ -785,6 +786,19 @@ export type InterviewRoomRow = Omit<InterviewRoom, 'url' | 'presence'> & { orgId
 export type SentEmailRow = SentEmail & { orgId: string };
 
 const sourcingSearches = new Map<string, SourcingSearchRecord>();
+// Removing a search must not refund an already started provider run.
+// Only retain anonymous cost metadata for the rolling 24h covering Tehran today.
+type SearchUsage = { orgId: string | null; createdAtISO: string };
+let removedSearchUsage: SearchUsage[] = [];
+function recentUsage(rows: SearchUsage[]): SearchUsage[] {
+  const cutoff = Date.now() - 86_400_000;
+  return rows.filter(row => Date.parse(row.createdAtISO) > cutoff);
+}
+function retainSearchCost(row: SourcingSearchRecord, orgId: string | null) {
+  if (row.source !== 'csv' && Date.parse(row.createdAtISO) > Date.now() - 86_400_000) {
+    removedSearchUsage.push({ orgId, createdAtISO: row.createdAtISO });
+  }
+}
 const interviews = new Map<string, InterviewRecordRow>();
 const interviewRooms = new Map<string, InterviewRoomRow>();
 const sentEmails = new Map<string, SentEmailRow>();
@@ -869,6 +883,7 @@ function loadSnapshotIntoMemory(snap: StoreSnapshot) {
   // Duplicate flags are derived, not owned by the client: rebuild them from the
   // stored history once per start so older snapshots get labelled too.
   refreshDuplicates(resumes.values());
+  removedSearchUsage = recentUsage(snap.removedSearchUsage ?? []);
   snap.sourcing?.forEach((x) => sourcingSearches.set(x.id, x));
   snap.interviews?.forEach((x) => interviews.set(x.id, x));
   snap.rooms?.forEach((x) => interviewRooms.set(x.id, x));
@@ -938,6 +953,7 @@ function clearMemory() {
   jobs.clear();
   resumes.clear();
   sourcingSearches.clear();
+  removedSearchUsage = [];
   interviews.clear();
   interviewRooms.clear();
   sentEmails.clear();
@@ -1089,6 +1105,7 @@ function snapshot(): StoreSnapshot {
     audit: auditLog,
     aiStats: aiStatsBlob ?? undefined,
     sourcing: Array.from(sourcingSearches.values()),
+    removedSearchUsage: recentUsage(removedSearchUsage),
     interviews: Array.from(interviews.values()),
     rooms: Array.from(interviewRooms.values()),
     emails: Array.from(sentEmails.values()),
@@ -1679,7 +1696,11 @@ export function deleteOrg(id: string) {
   for (const j of Array.from(jobs.values())) if (j.orgId === id) deleteJobRecord(j.id);
   for (const u of Array.from(users.values())) if (u.orgId === id) deleteUserRecord(u.id);
   activity = activity.filter((a) => a.orgId !== id);
-  for (const [k, v] of sourcingSearches) if (v.orgId === id) sourcingSearches.delete(k);
+  for (const row of removedSearchUsage) if (row.orgId === id) row.orgId = null;
+  for (const [k, v] of sourcingSearches) if (v.orgId === id) {
+    retainSearchCost(v, null);
+    sourcingSearches.delete(k);
+  }
   for (const [k, v] of interviews) if (v.orgId === id) interviews.delete(k);
   for (const [k, v] of interviewRooms) if (v.orgId === id) interviewRooms.delete(k);
   for (const [k, v] of interviewRooms) if (v.orgId === id) interviewRooms.delete(k);
@@ -2511,6 +2532,10 @@ export function listSearches(orgId: string): SourcingSearchRecord[] {
  */
 export function countSearchesSince(isoStart: string, orgId?: string): number {
   let count = 0;
+  removedSearchUsage = recentUsage(removedSearchUsage);
+  for (const row of removedSearchUsage) {
+    if ((!orgId || row.orgId === orgId) && row.createdAtISO >= isoStart) count += 1;
+  }
   for (const row of sourcingSearches.values()) {
     // A CSV import costs nothing and never touches the provider.
     if (row.source === 'csv') continue;
@@ -2533,6 +2558,7 @@ export function saveSearch(record: SourcingSearchRecord): SourcingSearchRecord {
 export function deleteSearch(orgId: string, id: string): boolean {
   const x = getSearch(orgId, id);
   if (!x) return false;
+  retainSearchCost(x, orgId);
   sourcingSearches.delete(id);
   scheduleSave();
   return true;
