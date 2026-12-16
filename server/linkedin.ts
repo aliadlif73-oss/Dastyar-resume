@@ -96,13 +96,15 @@ export async function probeProvider(cfg: { kind?: 'contract' | 'apify'; endpoint
       const base = cfg.endpoint.replace(/\/$/, '');
       const official = base === 'https://api.apify.com/v2';
       // Account-scoped tokens may not read the user's profile. Validate via a
-      // private, read-only actor list instead; never infer success from a 403.
+      // private, read-only list of this Actor’s runs instead; never infer success from a 403.
       const res = await fetch(official ? base + '/users/me' : base + '/users/me?token=' + encodeURIComponent(cfg.token), {
         headers: { Accept: 'application/json', ...(official ? { Authorization: 'Bearer ' + cfg.token } : {}) },
         redirect: 'error', signal: controller.signal,
       });
       if (official && res.status === 403) {
-        const list = await fetch(base + '/actors?limit=1', {
+        const actor = (cfg.actorId || 'harvestapi~linkedin-profile-search').replace(/\//g, '~');
+        if (!/^[\w-]+(?:~[\w-]+)?$/.test(actor)) return { ok: false, error: 'شناسهٔ Actor معتبر نیست.', count: null };
+        const list = await fetch(base + '/actors/' + encodeURIComponent(actor) + '/runs?limit=1', {
           headers: { Accept: 'application/json', Authorization: 'Bearer ' + cfg.token },
           redirect: 'error', signal: controller.signal,
         });
