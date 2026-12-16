@@ -63,16 +63,20 @@ const MAX_RESULTS = 50;
  * «مصرف امروز» — how many provider searches ran since Tehran midnight, against
  * the cap saved with the connection. CSV imports never count: they cost nothing.
  */
-function sourcingUsage(): { today: number; dailyLimit: number; remaining: number | null } {
+function sourcingUsage(orgId: string) {
   const conn = sourcingConnection();
   // Tehran midnight as a real instant (the host may run in any timezone).
   const wall = tehranNow().date;
   const midnight = new Date(
     Date.UTC(wall.getFullYear(), wall.getMonth(), wall.getDate()) - TEHRAN_OFFSET_MINUTES * 60_000
   );
-  const today = db.countSearchesSince(midnight.toISOString());
-  const limit = conn?.dailyLimit ?? 0;
-  return { today, dailyLimit: limit, remaining: limit > 0 ? Math.max(0, limit - today) : null };
+  const since = midnight.toISOString();
+  const today = db.countSearchesSince(since, orgId);
+  const dailyLimit = conn?.orgDailyLimit ?? 0;
+  const globalLimit = conn?.dailyLimit ?? 0;
+  const globalExhausted = globalLimit > 0 && db.countSearchesSince(since) >= globalLimit;
+  const remaining = globalExhausted ? 0 : dailyLimit > 0 ? Math.max(0, dailyLimit - today) : null;
+  return { today, dailyLimit, remaining, globalExhausted };
 }
 
 function originOf(req: express.Request): string {
@@ -211,7 +215,7 @@ export function integrationRoutes(): express.Router {
     const { org } = ctxOf(req);
     const secrets = db.getOrgSecrets(org.id);
     res.json({
-      sourcing: { ...sourcingStatus(), usage: sourcingUsage() },
+      sourcing: { ...sourcingStatus(), usage: sourcingUsage(org.id) },
       // `configured` describes the workspace's own form; `active`/`source` say
       // whether mail/text actually goes out and whose account it goes through.
       email: emailStatusFor(org.id),
@@ -1051,10 +1055,12 @@ export function integrationRoutes(): express.Router {
 
       // Cost guard: the Apify token is shared by the whole deployment, so the
       // cap is counted across workspaces and refuses *before* anything is spent.
-      const usage = sourcingUsage();
+      const usage = sourcingUsage(org.id);
       if (usage.remaining !== null && usage.remaining <= 0) {
         return res.status(429).json({
-          error: `سقف جست‌وجوی روزانه این نصب (${toPersianDigits(usage.dailyLimit)} جست‌وجو) پر شده است؛ فردا دوباره تلاش کنید یا مدیر سامانه سقف را در «پنل مدیریت ← اتصال‌ها» بالا ببرد.`,
+          error: usage.globalExhausted
+            ? 'سقف جست‌وجوی روزانه کل سامانه پر شده است. فردا دوباره تلاش کنید یا از مدیر سامانه بخواهید بخش «اتصال‌ها» را بررسی کند.'
+            : `سقف جست‌وجوی روزانه سازمان شما (${toPersianDigits(usage.dailyLimit)} جست‌وجو) پر شده است؛ فردا دوباره تلاش کنید یا مدیر سامانه سقف را در «پنل مدیریت ← اتصال‌ها» بالا ببرد.`,
           code: 'SOURCING_DAILY_LIMIT',
           usage,
         });
@@ -1209,8 +1215,8 @@ export function integrationRoutes(): express.Router {
   );
 
   /** One-time info for the UI: where the LinkedIn contract is documented. */
-  r.get('/sourcing/status', (_req, res) => {
-    res.json({ sourcing: { ...sourcingStatus(), usage: sourcingUsage() }, docPath: LINKEDIN_DOC_PATH });
+  r.get('/sourcing/status', (req, res) => {
+    res.json({ sourcing: { ...sourcingStatus(), usage: sourcingUsage(ctxOf(req).org.id) }, docPath: LINKEDIN_DOC_PATH });
   });
 
   return r;

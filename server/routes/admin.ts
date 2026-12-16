@@ -685,7 +685,13 @@ export function adminRoutes(): express.Router {
   r.get('/connections', (req, res) => res.json(connectionsPublic(requestOrigin(req))));
 
   r.put('/connections/sourcing', async (req, res) => {
-    const body = (req.body || {}) as { kind?: 'contract' | 'apify'; endpointUrl?: string; token?: string; providerLabel?: string; actorId?: string };
+    for (const field of ['dailyLimit', 'orgDailyLimit']) {
+      const value = req.body?.[field];
+      if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > 500)) {
+        return res.status(400).json({ field, error: 'سقف باید عدد صحیح بین صفر و ۵۰۰ باشد.' });
+      }
+    }
+    const body = (req.body || {}) as { dailyLimit?: number; orgDailyLimit?: number; kind?: 'contract' | 'apify'; endpointUrl?: string; token?: string; providerLabel?: string; actorId?: string };
     const current = sourcingConnection();
     const kind: 'contract' | 'apify' = body.kind === 'apify' ? 'apify' : body.kind === 'contract' ? 'contract' : current?.kind || 'contract';
     // Verify the endpoint the way it will be used before committing it: a saved

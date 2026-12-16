@@ -148,7 +148,7 @@ async function main() {
 
     // The usage counter still shows what happened.
     const status = await call('GET', '/api/integrations/status', admin);
-    assert(status.json.sourcing.usage.today === 1 && status.json.sourcing.usage.dailyLimit === 20, 'the attempt is counted against the daily cap', JSON.stringify(status.json.sourcing.usage));
+    assert(status.json.sourcing.usage.today === 1 && status.json.sourcing.usage.dailyLimit === 5 && status.json.sourcing.usage.remaining === 4 && savedConn.json.sourcing.dailyLimit === 20, 'the attempt is counted against the daily cap', JSON.stringify(status.json.sourcing.usage));
   } finally {
     if (!child.killed) child.kill('SIGKILL');
     apify.close();

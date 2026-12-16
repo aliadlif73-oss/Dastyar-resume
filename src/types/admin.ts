@@ -134,6 +134,7 @@ export interface SourcingConnectionPublic {
   providerLabel: string;
   /** «سقف جست‌وجوی روزانه» (0 = بی‌سقف) — protects against a surprise invoice. */
   dailyLimit: number;
+  orgDailyLimit: number;
   /** Example: «AIza…9xQ2» — never the token itself. */
   tokenHint: string;
   updatedAtISO: string | null;
@@ -244,6 +245,7 @@ export interface SourcingConnectionInput {
   actorId?: string;
   /** Daily search cap (0 = unlimited). Omitted keeps the current value. */
   dailyLimit?: number;
+  orgDailyLimit?: number;
 }
 
 export interface GoogleConnectionInput {

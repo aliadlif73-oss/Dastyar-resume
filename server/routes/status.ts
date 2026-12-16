@@ -91,6 +91,7 @@ export function statusRoutes() {
     '/status-links/:id/send',
     h(async (req, res) => {
       const { org } = ctxOf(req);
+      if (blockedByBlind(org, res)) return;
       const row = db.getStatusLink(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'این لینک پیدا نشد.' });
       const rec = db.getResume(org.id, row.resumeId);
