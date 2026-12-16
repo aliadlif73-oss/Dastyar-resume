@@ -33,7 +33,8 @@ function mockApify(): Promise<http.Server> {
       res.end(JSON.stringify(body));
     };
     calls.push({ method: req.method || '', path: url.pathname });
-    if (url.searchParams.get('token') !== TOKEN) return send(401, { error: { message: 'Invalid token' } });
+    // The token must come in the Bearer header, never in the URL.
+    if (req.headers.authorization !== `Bearer ${TOKEN}` || url.searchParams.has('token')) return send(401, { error: { message: 'Invalid token' } });
     req.on('data', () => undefined);
     req.on('end', () => {
       if (url.pathname === '/v2/users/me') return send(200, { data: { username: 'guard-test' } });

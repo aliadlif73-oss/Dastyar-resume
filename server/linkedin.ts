@@ -93,8 +93,9 @@ export async function probeProvider(cfg: { kind?: 'contract' | 'apify'; endpoint
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
-      const res = await fetch(`${cfg.endpoint.replace(/\/$/, '')}/users/me?token=${encodeURIComponent(cfg.token)}`, {
-        headers: { Accept: 'application/json' },
+      // The token travels in the header, never in the URL (URLs end up in logs).
+      const res = await fetch(`${cfg.endpoint.replace(/\/$/, '')}/users/me`, {
+        headers: { Accept: 'application/json', Authorization: `Bearer ${cfg.token}` },
         signal: controller.signal,
       });
       if (res.status === 401 || res.status === 403) return { ok: false, error: 'اپافی این توکن را نپذیرفت؛ توکن API را از Console › Integrations بردارید.', count: null };
@@ -293,8 +294,15 @@ export function apifyInput(brief: SourcingBrief, fetchLimit: number) {
   };
 }
 
+/** Apify takes the token as a Bearer header; keeping it out of the URL keeps it out of logs. */
 function apifyApi(cfg: ProviderConfig, path: string): string {
-  return `${cfg.endpoint.replace(/\/$/, '')}${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(cfg.token)}`;
+  return `${cfg.endpoint.replace(/\/$/, '')}${path}`;
+}
+
+/** An Apify API call with the token in the Authorization header. */
+function apifyCall(cfg: ProviderConfig, path: string, init: RequestInit = {}): Promise<any> {
+  const headers = { ...(init.headers || {}), Authorization: `Bearer ${cfg.token}` };
+  return apifyFetch(apifyApi(cfg, path), { ...init, headers });
 }
 
 async function apifyFetch(url: string, init: RequestInit = {}): Promise<any> {
@@ -329,7 +337,7 @@ export async function startApifySearch(brief: SourcingBrief, fetchLimit: number)
   const cfg = config();
   if (!cfg) throw new SourcingNotConfiguredError();
   const actor = (cfg.actorId || 'harvestapi~linkedin-profile-search').replace(/\//g, '~');
-  const json = await apifyFetch(apifyApi(cfg, `/acts/${encodeURIComponent(actor)}/runs`), {
+  const json = await apifyCall(cfg, `/acts/${encodeURIComponent(actor)}/runs`, {
     method: 'POST',
     body: JSON.stringify(apifyInput(brief, fetchLimit)),
   });
@@ -389,7 +397,7 @@ async function abortApifyRun(runId: string): Promise<boolean> {
   const cfg = config();
   if (!cfg) return false;
   try {
-    await apifyFetch(apifyApi(cfg, `/actor-runs/${encodeURIComponent(runId)}/abort`), { method: 'POST' });
+    await apifyCall(cfg, `/actor-runs/${encodeURIComponent(runId)}/abort`, { method: 'POST' });
     return true;
   } catch (err: any) {
     console.error('[sourcing] abort failed:', err?.message || err);
@@ -401,7 +409,7 @@ async function abortApifyRun(runId: string): Promise<boolean> {
 export async function pollApifySearch(job: ApifyJob, limit: number): Promise<JobState> {
   const cfg = config();
   if (!cfg) throw new SourcingNotConfiguredError();
-  const json = await apifyFetch(apifyApi(cfg, `/actor-runs/${encodeURIComponent(job.runId)}`), { method: 'GET' });
+  const json = await apifyCall(cfg, `/actor-runs/${encodeURIComponent(job.runId)}`, { method: 'GET' });
   const status = String(json?.data?.status || '').toUpperCase();
   if (['READY', 'RUNNING', ''].includes(status)) {
     const age = Date.now() - new Date(job.startedAtISO).getTime();
@@ -420,7 +428,7 @@ export async function pollApifySearch(job: ApifyJob, limit: number): Promise<Job
   if (['FAILED', 'ABORTED', 'TIMED-OUT', 'TIMED_OUT'].includes(status)) {
     throw new SourcingRequestError('اجرای جست‌وجو در اپافی ناکام ماند؛ پلن/اعتبار اپافی و شناسهٔ Actor را بررسی کنید.', 502);
   }
-  const items = await apifyFetch(apifyApi(cfg, `/datasets/${encodeURIComponent(job.datasetId)}/items?clean=true&format=json&limit=500`), { method: 'GET' });
+  const items = await apifyCall(cfg, `/datasets/${encodeURIComponent(job.datasetId)}/items?clean=true&format=json&limit=500`, { method: 'GET' });
   const raw = Array.isArray(items) ? items : toArray(pick(items, ['items']));
   return finishProfiles(raw, job.openToWorkOnly, limit);
 }

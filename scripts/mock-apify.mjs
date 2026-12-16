@@ -82,7 +82,8 @@ const server = http.createServer((req, res) => {
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body));
   };
-  if (url.searchParams.get('token') !== TOKEN) return send(401, { error: { type: 'unauthorized', message: 'Invalid token' } });
+  // Real Apify takes the token as a Bearer header; the app never puts it in the URL.
+  if (req.headers.authorization !== `Bearer ${TOKEN}` || url.searchParams.has('token')) return send(401, { error: { type: 'unauthorized', message: 'Invalid token' } });
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
