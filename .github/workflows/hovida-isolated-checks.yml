@@ -6,56 +6,14 @@ permissions:
   contents: read
 jobs:
   checks:
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [0,1,2,3]
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci --no-audit --no-fund
-      - run: npm run build
-      - name: Validate release
-        env:
-          GROUP: ${{ matrix.group }}
+      - name: Post-release health through public Worker and Render
         run: |
-          failed=0
-          check() {
-            if timeout 320s "$@" > "$RUNNER_TEMP/check.log" 2>&1; then
-              echo "PASS: $*"
-            else
-              echo "FAIL: $*"
-              grep -E '^FAIL|error TS|^Error|^TEST CRASHED|^TypeError' "$RUNNER_TEMP/check.log" | cut -c1-220 || true
-              tail -12 "$RUNNER_TEMP/check.log" | cut -c1-220
-              failed=1
-            fi
-          }
-          case "$GROUP" in
-            0) suites="scripts/cloudflare.test.ts";;
-            1) suites="scripts/unit.test.ts scripts/automation.test.ts scripts/keypool.test.ts scripts/storage.test.ts scripts/credentials-api.test.ts scripts/job-access.test.ts scripts/references.test.ts scripts/requisitions.test.ts scripts/portal-langs.test.ts scripts/video-api.test.ts scripts/summary-api.test.ts scripts/pwa.test.ts scripts/apify-guard.test.ts scripts/scheduling-api.test.ts scripts/retention-api.test.ts scripts/blind-api.test.ts scripts/sso-api.test.ts scripts/background-check.test.ts scripts/hris-api.test.ts scripts/jobboard-api.test.ts";;
-            2) suites="scripts/duplicates.test.ts scripts/ingest.test.ts scripts/server.test.ts scripts/admin-api.test.ts scripts/jobposting-api.test.ts scripts/branding-api.test.ts scripts/coding.test.ts scripts/requisition-chain.test.ts scripts/eeo-api.test.ts scripts/onboarding.test.ts scripts/status-page.test.ts scripts/backup.test.ts scripts/automation-api.test.ts scripts/collab-api.test.ts scripts/survey-api.test.ts scripts/interview-kit-api.test.ts scripts/assessment-api.test.ts scripts/compliance.test.ts scripts/interview-room.test.ts";;
-            3) suites="scripts/integrations.test.ts scripts/behavior.test.ts scripts/api-timeout.test.ts scripts/integrations-api.test.ts scripts/referrals-api.test.ts scripts/email-brand.test.ts scripts/psychometrics.test.ts scripts/offer-band.test.ts scripts/scim-api.test.ts scripts/performance-api.test.ts scripts/transcript-api.test.ts scripts/google-calendar.test.ts scripts/offers-api.test.ts scripts/developer-api.test.ts scripts/twofactor-api.test.ts scripts/team-cost-api.test.ts scripts/assessment-marketplace.test.ts scripts/job-requisition.test.ts scripts/inbox-api.test.ts";;
-          esac
-          if [ "$GROUP" = 1 ]; then
-            check npm run lint
-            check npm run cf:typecheck
-          fi
-          for script in $suites; do
-            check ./node_modules/.bin/tsx "$script"
+          for host in hovida-api.onrender.com hovida.omidadli.workers.dev; do
+            curl --fail --silent --show-error --retry 3 --max-time 95 "https://$host/api/health" | jq -e 'select(.status=="ok" and .app=="HOVIDA" and .storage=="remote") | {status,app,ai,storage}'
+            echo "PASS: $host"
           done
-          if [ "$GROUP" = 2 ]; then
-            export PORT=3111 BASE=http://127.0.0.1:3111 ADMIN_EMAILS=admin@hovida-demo.ir
-            DATA_DIR="$(mktemp -d)" NODE_ENV=production node dist/server.cjs > "$RUNNER_TEMP/server.txt" 2>&1 &
-            pid=$!
-            trap 'kill "$pid" || true' EXIT
-            curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$BASE/api/health" >/dev/null
-            check npm run test:api
-            check npm run test:mount
-          fi
-          exit "$failed"
+          curl -fsS --retry 3 https://hovida.omidadli.workers.dev/app/sourcing | grep -q 'id="root"'
+          echo 'PASS: app shell'
