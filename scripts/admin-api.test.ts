@@ -177,6 +177,10 @@ function mockApify(): Promise<http.Server> {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
+    if (url.pathname === '/v2/google-token' && req.method === 'POST') {
+      req.resume();
+      return send(400, { error: 'invalid_grant' });
+    }
     if (token !== 'apify_api_token_123') return send(401, { error: { type: 'unauthorized', message: 'Invalid token' } });
     let body = '';
     req.on('data', (c) => (body += c));
@@ -268,6 +272,7 @@ async function main() {
     'GOOGLE_CALENDAR_ID',
   ])
     delete env[k];
+  env.GOOGLE_TOKEN_URL = apifyBase + '/google-token';
   env.ADMIN_EMAILS = 'boss@example.com'; // reserved, nobody has signed up with it yet
   const child = spawn(process.execPath, [dist], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
@@ -598,8 +603,8 @@ async function main() {
     assert(googleSaved.status === 200 && googleSaved.json.connections.google.configured === true, 'the Google OAuth client is saved', `${googleSaved.status} ${JSON.stringify(googleSaved.json?.error || '')}`);
     assert(!JSON.stringify(googleSaved.json).includes('GOCSPX-demo-secret-123456') && googleSaved.json.connections.google.hasSecret === true, 'the client secret is never returned');
     assert(
-      [null, true].includes(googleSaved.json.check?.ok),
-      'the online check is honest: verified, or «could not check» — never a fake failure',
+      googleSaved.json.check?.ok === true,
+      'a known client with an invalid probe grant is recognized offline',
       JSON.stringify(googleSaved.json.check)
     );
     const calendarStatus = await call('GET', '/api/integrations/status', A);
@@ -712,7 +717,17 @@ async function main() {
     // a runaway loop before money is spent — and the page must say so.
     const usageStatus = await call('GET', '/api/integrations/status', A);
     const usedToday = usageStatus.json.sourcing.usage.today;
-    assert(usedToday >= 2 && usageStatus.json.sourcing.usage.dailyLimit === 20, 'today\'s runs are counted against the cap', JSON.stringify(usageStatus.json.sourcing.usage));
+    assert(usedToday >= 2 && usageStatus.json.sourcing.usage.dailyLimit === 5, 'today\'s runs are counted against the cap', JSON.stringify(usageStatus.json.sourcing.usage));
+
+    const C = (await call('POST', '/api/auth/signup', null, { orgName: 'تست سهمیه', name: 'کاربر سوم', email: 'quota@example.com', password: 'QuotaTest12345' })).json.token;
+    const limits = { kind: 'apify', endpointUrl: apifyBase, token: 'apify_api_token_123', actorId: 'harvestapi/linkedin-profile-search', dailyLimit: 20 };
+    assert((await call('PUT', '/api/admin/connections/sourcing', A, { ...limits, orgDailyLimit: -1 })).status === 400, 'invalid workspace limits never disable protection');
+    const scoped = await call('PUT', '/api/admin/connections/sourcing', A, { ...limits, orgDailyLimit: usedToday });
+    assert(scoped.json.sourcing.orgDailyLimit === usedToday, 'workspace ceiling is configurable');
+    const localBlock = await call('POST', '/api/sourcing/searches', A, { departmentId: deptForSearch.id, prompt: 'حسابدار', brief: apifyBrief });
+    assert(localBlock.status === 429 && !localBlock.json.usage.globalExhausted && apifyRuns.length === 2, 'workspace ceiling enforced before billing');
+    const otherUsage = (await call('GET', '/api/integrations/status', C)).json.sourcing.usage;
+    assert(otherUsage.today === 0 && otherUsage.remaining === usedToday, 'second workspace has its own untouched allowance');
 
     // Exactly at the cap: the very next paid search must be refused.
     const capped = await call('PUT', '/api/admin/connections/sourcing', A, {
@@ -737,7 +752,9 @@ async function main() {
     assert(csvUnderCap.status === 200, 'importing a file still works when the paid cap is reached', String(csvUnderCap.status));
     assert((await call('GET', '/api/integrations/status', A)).json.sourcing.usage.today === usedToday, 'a file import is not counted as a paid search');
 
+    assert((await call('GET', '/api/integrations/status', C)).json.sourcing.usage.globalExhausted === true, 'shared cost ceiling still protects all organizations');
     const unlimited = await call('PUT', '/api/admin/connections/sourcing', A, {
+      orgDailyLimit: 0,
       kind: 'apify',
       endpointUrl: apifyBase,
       token: 'apify_api_token_123',

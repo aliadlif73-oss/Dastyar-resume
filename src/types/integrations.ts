@@ -116,6 +116,7 @@ export interface SourcingStatusPublic {
   docPath: string;
   /** Today's provider searches against the configured cap (CSV imports excluded). */
   usage?: {
+    globalExhausted?: boolean;
     today: number;
     /** 0 = no cap. */
     dailyLimit: number;

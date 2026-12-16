@@ -1,7 +1,13 @@
 {
-  // Test harness only — `npm run test:cloudflare`. Never deployed.
   "name": "hovida-storage-dev",
   "main": "storage-dev.worker.ts",
   "compatibility_date": "2026-10-01",
-  "r2_buckets": [{ "binding": "DATA", "bucket_name": "hovida-data-dev" }]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hovida-test",
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "../../migrations"
+    }
+  ]
 }
