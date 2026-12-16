@@ -217,6 +217,7 @@ export default function Sourcing() {
       historyQ.refresh();
       if ((e as any)?.data?.search) setSearch((e as any).data.search);
     } finally {
+      statusQ.refresh();
       setSearching(false);
     }
   };
@@ -364,6 +365,9 @@ export default function Sourcing() {
             سرویس شما آن‌ها را واجد شرایط می‌داند.
             {sourcing.usage && (sourcing.usage.globalExhausted || sourcing.usage.dailyLimit > 0) && (
               <span className={`block mt-1 text-[12px] tabular-nums ${sourcing.usage.remaining === 0 ? 'text-low-ink font-semibold' : 'text-ink-3'}`}>
+                {sourcing.usage.remaining === 0 && (
+                  <button type="button" className="underline ms-2" onClick={() => statusQ.refresh()}>بررسی دوباره سهمیه</button>
+                )}{' '}
                 {sourcing.usage.globalExhausted
                   ? 'سقف روزانه کل سامانه پر شده است. فردا دوباره تلاش کنید.'
                   : sourcing.usage.remaining === 0
@@ -429,7 +433,7 @@ export default function Sourcing() {
                 <Button variant="secondary" icon={Sparkles} onClick={makeBrief} loading={briefing} disabled={!departmentId}>
                   ساخت شرایط جست‌وجو
                 </Button>
-                <Button icon={Search} onClick={runSearch} loading={searching} disabled={!departmentId || searching}>
+                <Button icon={Search} onClick={runSearch} loading={searching} disabled={!departmentId || searching || sourcing?.usage?.remaining === 0}>
                   جست‌وجو در LinkedIn
                 </Button>
                 {brief && <span className="text-[12px] text-ink-3">{brief.engine === 'ai' ? 'شرایط ساخته‌شده با هوش مصنوعی' : 'شرایط ساده (بدون هوش مصنوعی)'}</span>}
