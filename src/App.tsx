@@ -6,6 +6,7 @@ import { matchPath, navigate, useLocation } from './lib/router';
 import { Toaster } from './components/ui';
 import { AppShell } from './components/layout/AppShell';
 import { HovidaMark } from './components/brand/Logo';
+import Legal from './pages/Legal';
 import Landing from './pages/Landing';
 import { LoginPage, SignupPage } from './pages/Auth';
 import NotFound from './pages/NotFound';
@@ -235,6 +236,7 @@ function Routes() {
   const { status } = useAuth();
 
   if (pathname === '/') return <Landing />;
+  if (/^\/(privacy|terms)\/?$/.test(pathname)) return <Legal isPrivacy={pathname.startsWith('/privacy')} />;
   // The public career portal: no session, no app shell — a candidate's page.
   let m = matchPath('/careers/:slug/jobs/:jobId', pathname);
   if (m) {

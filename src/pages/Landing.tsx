@@ -137,6 +137,8 @@ export default function Landing() {
             <a href="#features" className="hover:text-ink">
               امکانات
             </a>
+            <Link to="/privacy" className="hover:text-ink">سیاست حریم خصوصی</Link>
+            <Link to="/terms" className="hover:text-ink">شرایط استفاده</Link>
             <a href="#trust" className="hover:text-ink">
               اعتماد و امنیت
             </a>
