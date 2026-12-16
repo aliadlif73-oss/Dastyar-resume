@@ -93,10 +93,27 @@ export async function probeProvider(cfg: { kind?: 'contract' | 'apify'; endpoint
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
-      const res = await fetch(`${cfg.endpoint.replace(/\/$/, '')}/users/me?token=${encodeURIComponent(cfg.token)}`, {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
+      const base = cfg.endpoint.replace(/\/$/, '');
+      const official = base === 'https://api.apify.com/v2';
+      // Account-scoped tokens may not read the user's profile. Validate via a
+      // private, read-only actor list instead; never infer success from a 403.
+      const res = await fetch(official ? base + '/users/me' : base + '/users/me?token=' + encodeURIComponent(cfg.token), {
+        headers: { Accept: 'application/json', ...(official ? { Authorization: 'Bearer ' + cfg.token } : {}) },
+        redirect: 'error', signal: controller.signal,
       });
+      if (official && res.status === 403) {
+        const list = await fetch(base + '/actors?limit=1', {
+          headers: { Accept: 'application/json', Authorization: 'Bearer ' + cfg.token },
+          redirect: 'error', signal: controller.signal,
+        });
+        if (list.ok) {
+          const page: any = await list.json().catch(() => null);
+          if (Array.isArray(page?.data?.items) && typeof page.data.total === 'number') {
+            return { ok: true, error: null, count: null, detail: 'توکن محدود تأیید شد؛ اجرای جست‌وجو آزمایش نشده است.' };
+          }
+        }
+        return { ok: false, error: 'بررسی دسترسی توکن محدود اپافی ناموفق بود (' + list.status + ').', count: null };
+      }
       if (res.status === 401 || res.status === 403) return { ok: false, error: 'اپافی این توکن را نپذیرفت؛ توکن API را از Console › Integrations بردارید.', count: null };
       if (res.status === 402) return { ok: false, error: 'اعتبار حساب اپافی کافی نیست (۴۰۲)؛ پلن یا اعتبار را بررسی کنید.', count: null };
       if (!res.ok) return { ok: false, error: `اپافی پاسخ ${res.status} داد؛ آدرس API و توکن را بررسی کنید.`, count: null };
