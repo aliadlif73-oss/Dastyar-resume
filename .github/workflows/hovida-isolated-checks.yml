@@ -17,17 +17,13 @@ jobs:
           node-version: 22
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - name: Local API and UI smoke checks
-        env:
-          PORT: '3111'
-          BASE: http://127.0.0.1:3111
-          ADMIN_EMAILS: admin@hovida-demo.ir
+      - name: Recheck failures in isolation
         run: |
-          DATA_DIR="$(mktemp -d)" NODE_ENV=production node dist/server.cjs > "$RUNNER_TEMP/server.txt" 2>&1 &
-          pid=$!
-          trap 'kill "$pid" || true' EXIT
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$BASE/api/health" >/dev/null
           failed=0
-          npm run test:api || failed=1
-          npm run test:mount || failed=1
+          for n in admin-api video-api status-page cloudflare; do
+            echo "Testing $n"
+            timeout 110s ./node_modules/.bin/tsx scripts/$n.test.ts > "$RUNNER_TEMP/$n.log" 2>&1 || failed=1
+            grep -E '^FAIL|^ALL PASS|^Error:|^TEST CRASHED|^.{0,3} FAILURE' "$RUNNER_TEMP/$n.log" || true
+            grep -c '^PASS' "$RUNNER_TEMP/$n.log" || true
+          done
           exit "$failed"
