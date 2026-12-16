@@ -729,20 +729,25 @@ async function main() {
     const otherUsage = (await call('GET', '/api/integrations/status', C)).json.sourcing.usage;
     assert(otherUsage.today === 0 && otherUsage.remaining === usedToday, 'second workspace has its own untouched allowance');
 
+    const deptC = (await call('GET', '/api/org', C)).json.org.departments[0];
+    const otherRun = await call('POST', '/api/sourcing/searches', C, { departmentId: deptC.id, prompt: 'حسابدار', brief: apifyBrief, limit: 5 });
+    assert(otherRun.status === 202 && apifyRuns.length === 3, 'a new organization can run while the first is at its limit');
+    assert((await call('GET', '/api/integrations/status', A)).json.sourcing.usage.today === usedToday, 'other runs are not charged to the first workspace');
+    const totalToday = usedToday + 1;
     // Exactly at the cap: the very next paid search must be refused.
     const capped = await call('PUT', '/api/admin/connections/sourcing', A, {
       kind: 'apify',
       endpointUrl: apifyBase,
       token: 'apify_api_token_123',
       actorId: 'harvestapi/linkedin-profile-search',
-      dailyLimit: usedToday,
+      dailyLimit: totalToday,
     });
-    assert(capped.status === 200 && capped.json.sourcing.dailyLimit === usedToday, 'the cap can be lowered from the admin panel', String(capped.json.sourcing.dailyLimit));
+    assert(capped.status === 200 && capped.json.sourcing.dailyLimit === totalToday, 'the cap can be lowered from the admin panel', String(capped.json.sourcing.dailyLimit));
     assert((await call('GET', '/api/integrations/status', A)).json.sourcing.usage.remaining === 0, 'the page sees nothing left for today');
     const blocked = await call('POST', '/api/sourcing/searches', A, { departmentId: deptForSearch.id, prompt: 'حسابدار', openToWorkOnly: true, brief: apifyBrief, limit: 5 });
     assert(blocked.status === 429 && blocked.json.code === 'SOURCING_DAILY_LIMIT', 'a run over the cap is refused before anything is spent', `${blocked.status} ${blocked.json?.code}`);
     assert(/سقف جست‌وجوی روزانه/.test(blocked.json.error) && /اتصال‌ها/.test(blocked.json.error), 'the refusal says where the cap is changed', blocked.json.error);
-    assert(apifyRuns.length === 2, 'no actor run was started for the refused search', String(apifyRuns.length));
+    assert(apifyRuns.length === 3, 'no actor run was started for the refused search', String(apifyRuns.length));
 
     // A CSV import is free, so it must not be blocked by the cap.
     const csvUnderCap = await call('POST', '/api/sourcing/csv', A, {
