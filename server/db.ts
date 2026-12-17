@@ -167,6 +167,8 @@ export interface StoreSnapshot {
   orgs: OrgRecord[];
   users: UserRecord[];
   sessions: SessionRecord[];
+  /** «رمز را فراموش کرده‌ام» links: hash only, never the raw token. */
+  passwordResets?: Array<{ tokenHash: string; userId: string; orgId: string; createdAtISO: string; expiresAt: number; usedAtISO?: string | null }>;
   jobs: Job[];
   resumes: ResumeRecord[];
   activity: ActivityItem[];
@@ -366,6 +368,23 @@ export interface OrgSecrets {
     connectedByName: string | null;
   };
 }
+
+/**
+ * «رمز را فراموش کرده‌ام» tokens. Only the SHA-256 hash is stored, exactly like
+ * sessions, so a leaked data file cannot be turned into a sign-in. One live
+ * token per account: asking again replaces the previous one.
+ */
+export interface PasswordResetRecord {
+  tokenHash: string;
+  userId: string;
+  orgId: string;
+  createdAtISO: string;
+  expiresAt: number;
+  /** Set when the link was used or invalidated; kept until the next purge. */
+  usedAtISO?: string | null;
+}
+
+const passwordResets = new Map<string, PasswordResetRecord>();
 
 const orgs = new Map<string, OrgRecord>();
 const users = new Map<string, UserRecord>();
@@ -878,6 +897,7 @@ function loadSnapshotIntoMemory(snap: StoreSnapshot) {
   snap.orgs?.forEach((o) => orgs.set(o.id, normalizeOrg(o)));
   snap.users?.forEach((u) => users.set(u.id, u));
   snap.sessions?.forEach((s) => sessions.set(s.tokenHash, s));
+  snap.passwordResets?.forEach?.((r: PasswordResetRecord) => passwordResets.set(r.tokenHash, r));
   snap.jobs?.forEach((j) => jobs.set(j.id, normalizeJob(j)));
   snap.resumes?.forEach((r) => resumes.set(r.id, normalizeResume(r)));
   // Duplicate flags are derived, not owned by the client: rebuild them from the
@@ -950,6 +970,7 @@ function clearMemory() {
   orgs.clear();
   users.clear();
   sessions.clear();
+  passwordResets.clear();
   jobs.clear();
   resumes.clear();
   sourcingSearches.clear();
@@ -1098,6 +1119,7 @@ function snapshot(): StoreSnapshot {
     orgs: Array.from(orgs.values()),
     users: Array.from(users.values()),
     sessions: Array.from(sessions.values()),
+    passwordResets: Array.from(passwordResets.values()),
     jobs: Array.from(jobs.values()),
     resumes: Array.from(resumes.values()),
     activity,
@@ -1873,11 +1895,71 @@ export function deleteSessionsOfUser(userId: string, exceptHash?: string) {
   scheduleSave();
 }
 
+// ------------------------------------------------ password reset tokens ----
+
+/**
+ * A link that opens a «set a new password» page. Returns the raw token (only
+ * the caller can put it in an e-mail) and stores nothing but its hash.
+ */
+export function createPasswordReset(userId: string, orgId: string, ttlMs: number): { token: string; expiresAtISO: string } {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const now = Date.now();
+  // Asking again invalidates the earlier link: one live link per account.
+  for (const [k, r] of passwordResets) if (r.userId === userId) passwordResets.delete(k);
+  const rec: PasswordResetRecord = {
+    tokenHash,
+    userId,
+    orgId,
+    createdAtISO: new Date(now).toISOString(),
+    expiresAt: now + ttlMs,
+    usedAtISO: null,
+  };
+  passwordResets.set(tokenHash, rec);
+  scheduleSave();
+  return { token, expiresAtISO: new Date(rec.expiresAt).toISOString() };
+}
+
+/** The live token for an address, without exposing the e-mail (404 → silent). */
+export function findPasswordReset(token: string): PasswordResetRecord | null {
+  const tokenHash = crypto.createHash('sha256').update(String(token || '')).digest('hex');
+  const rec = passwordResets.get(tokenHash);
+  if (!rec) return null;
+  return rec;
+}
+
+export function resetTokenUsable(rec: PasswordResetRecord | null): boolean {
+  if (!rec) return false;
+  return !rec.usedAtISO && rec.expiresAt > Date.now();
+}
+
+/** Drops every live link of one account (asking again, or a letter that never left). */
+export function invalidatePasswordReset(userId: string) {
+  let changed = false;
+  for (const [k, r] of passwordResets) if (r.userId === userId) { passwordResets.delete(k); changed = true; }
+  if (changed) scheduleSave();
+}
+
+export function markPasswordResetUsed(tokenHash: string) {
+  const rec = passwordResets.get(tokenHash);
+  if (!rec) return;
+  rec.usedAtISO = new Date().toISOString();
+  scheduleSave();
+}
+
+/** How many live links an account has (used by the tests and the purge). */
+export function livePasswordResets(userId: string): PasswordResetRecord[] {
+  return Array.from(passwordResets.values()).filter((r) => r.userId === userId && resetTokenUsable(r));
+}
+
 /** Periodic housekeeping: expired sessions and expired demo workspaces. */
 export function purgeExpired() {
   const now = Date.now();
   let changed = false;
   for (const [k, s] of sessions) if (s.expiresAt < now) { sessions.delete(k); changed = true; }
+  // A reset link is dead the moment it is used or has expired; keeping a used
+  // one would be a row that can never work again.
+  for (const [k, r] of passwordResets) if (r.expiresAt < now || r.usedAtISO) { passwordResets.delete(k); changed = true; }
   for (const o of Array.from(orgs.values())) {
     if (o.isDemo && o.demoExpiresAt && new Date(o.demoExpiresAt).getTime() < now) {
       deleteOrg(o.id);

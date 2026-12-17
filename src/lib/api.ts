@@ -381,6 +381,23 @@ export const api = {
     twoFactorDisable: (b: { password: string; code: string }) => post<TwoFactorStatus>('/api/auth/2fa/disable', b),
     twoFactorRecovery: (b: { code: string }) =>
       post<{ recoveryCodes: string[] } & TwoFactorStatus>('/api/auth/2fa/recovery', b),
+    /**
+     * «رمز را فراموش کرده‌ام». The request answer is deliberately the same for
+     * every address (no way to test who has an account); `EMAIL_NOT_CONFIGURED`
+     * is the one honest exception, because then nobody can be helped this way.
+     */
+    passwordRequest: (b: { email: string }) =>
+      post<{ ok: boolean; message: string; expiresAtISO?: string }>('/api/auth/password/request', b, { anonymous: true, timeoutMs: 30_000 }),
+    passwordResetInfo: (token: string) =>
+      get<{ ok: boolean; email: string; expiresAtISO: string }>(`/api/auth/password/reset?token=${encodeURIComponent(token)}`, {
+        anonymous: true,
+        timeoutMs: 10_000,
+      }),
+    passwordReset: (b: { token: string; password: string }) =>
+      post<{ ok: boolean; email: string; twoFactorEnabled: boolean; message: string }>('/api/auth/password/reset', b, {
+        anonymous: true,
+        timeoutMs: 30_000,
+      }),
     demo: () => post<AuthPayload>('/api/auth/demo', {}, { timeoutMs: 45_000, anonymous: true }),
     logout: () => post<{ ok: boolean }>('/api/auth/logout'),
     me: () => get<MeResponse>('/api/auth/me', { timeoutMs: 15_000 }),

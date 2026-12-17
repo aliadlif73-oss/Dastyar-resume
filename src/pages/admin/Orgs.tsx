@@ -228,11 +228,18 @@ export default function Orgs() {
         description="اعضای این فضای کاری بلافاصله خارج می‌شوند و تا رفع تعلیق نمی‌توانند وارد شوند. داده‌ها حفظ می‌شوند."
         confirmLabel="تعلیق کن"
         loading={busy}
+        confirmDisabled={dialog?.kind !== 'suspend' || text.trim().length < 3}
         onConfirm={() =>
-          dialog?.kind === 'suspend' && run(async () => replace((await adminApi.updateOrg(dialog.org.id, { suspended: true, suspendedReason: text })).org), 'فضای کاری معلق شد.')
+          dialog?.kind === 'suspend' && run(async () => replace((await adminApi.updateOrg(dialog.org.id, { suspended: true, suspendedReason: text.trim() })).org), 'فضای کاری معلق شد.')
         }
       >
-        <TextInput label="دلیل (به اعضا نشان داده می‌شود)" optional value={text} onChange={(e) => setText(e.target.value)} placeholder="مثلاً: پایان دوره قرارداد" />
+        <TextInput
+          label="دلیل (به اعضا نشان داده می‌شود)"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="مثلاً: پایان دوره قرارداد"
+          hint="اعضای این فضای کاری همین جمله را روی صفحهٔ ورود می‌خوانند؛ پس روشن و کوتاه بنویسید. برداشتن تعلیق دلیل نمی‌خواهد."
+        />
       </ConfirmDialog>
 
       <ConfirmDialog
