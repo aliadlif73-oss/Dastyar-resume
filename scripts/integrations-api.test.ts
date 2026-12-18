@@ -7,6 +7,7 @@
  *
  * Run with: npm run build && npx tsx scripts/integrations-api.test.ts
  */
+import { localTestPort } from './local-test-port';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import http from 'http';
@@ -80,6 +81,7 @@ function mockProvider(): Promise<http.Server> {
 /** Just enough SMTP to prove a real message leaves through nodemailer. */
 function mockSmtp(): Promise<{ server: net.Server; messages: string[] }> {
   const messages: string[] = [];
+  let rejectPanel = true;
   const server = net.createServer((socket) => {
     let buffer = '';
     let inData = false;
@@ -107,6 +109,10 @@ function mockSmtp(): Promise<{ server: net.Server; messages: string[] }> {
         if (cmd === 'EHLO') socket.write('250-mock.local\r\n250-AUTH PLAIN LOGIN\r\n250 OK\r\n');
         else if (cmd === 'HELO') socket.write('250 mock.local\r\n');
         else if (cmd === 'AUTH') socket.write('235 2.7.0 accepted\r\n');
+        else if (cmd === 'RCPT' && rejectPanel && /<a@example\.com>/i.test(line)) {
+          rejectPanel = false;
+          socket.write('450 4.2.0 retry this recipient\r\n');
+        }
         else if (cmd === 'MAIL' || cmd === 'RCPT' || cmd === 'RSET' || cmd === 'NOOP') socket.write('250 2.1.0 OK\r\n');
         else if (cmd === 'DATA') {
           inData = true;
@@ -145,7 +151,7 @@ async function main() {
   const provider = await mockProvider();
   const providerUrl = `http://127.0.0.1:${(provider.address() as any).port}/v1/people/search`;
   const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-int-'));
-  const PORT = 3900 + Math.floor(Math.random() * 200);
+  const PORT = await localTestPort();
   const BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,
@@ -431,6 +437,7 @@ async function main() {
       resumeId: imported.json.record.id,
       candidateEmail: 'maryam@example.com',
       title: 'مصاحبهٔ فروش',
+      interviewerIds: [(await call('GET', '/api/auth/me', A)).json.user.id],
       date: soon.date,
       time: '۱۰:۳۰',
       durationMin: 30,
@@ -444,10 +451,14 @@ async function main() {
     assert(reminderInfo.json.dueNow >= 1, 'the upcoming interview is seen as due', String(reminderInfo.json.dueNow));
 
     const beforeCount = smtp.messages.length;
-    const reminders = await call('POST', '/api/interviews/reminders', A, {});
-    assert(reminders.status === 200 && reminders.json.reminders.sent === 1, 'the reminder is sent', JSON.stringify(reminders.json?.reminders));
-    assert(smtp.messages.length === beforeCount + 1, 'exactly one reminder message reached the mailbox', String(smtp.messages.length - beforeCount));
+    const partial = await call('POST', '/api/interviews/reminders', A, {});
+    assert(partial.status === 200 && partial.json.reminders.sent === 0 && partial.json.reminders.failed.length === 1, 'one failed panel recipient leaves the logical reminder incomplete', JSON.stringify(partial.json?.reminders));
+    assert(smtp.messages.length === beforeCount + 1, 'the candidate accepted message is captured even when the panel recipient fails', String(smtp.messages.length - beforeCount));
     const reminderRaw = smtp.messages.at(-1) || '';
+    const reminders = await call('POST', '/api/interviews/reminders', A, {});
+    assert(reminders.status === 200 && reminders.json.reminders.sent === 1, 'retry completes the reminder', JSON.stringify(reminders.json?.reminders));
+    assert(smtp.messages.length === beforeCount + 2 && /To: a@example\.com/i.test(smtp.messages.at(-1) || ''), 'retry sends only the outstanding panel recipient');
+    assert(!/To:[^\r\n]*maryam@example\.com/i.test(smtp.messages.at(-1) || '') && !/To:[^\r\n]*a@example\.com/i.test(reminderRaw), 'candidate and interviewer have separate recipient headers');
     assert(/To: maryam@example\.com/i.test(reminderRaw), 'the reminder goes to the candidate');
     assert(/Subject:/i.test(reminderRaw.split('\r\n\r\n')[0] || ''), 'the reminder has a subject');
     const afterReminder = await call('GET', `/api/interviews?jobId=${job.id}`, A);
@@ -457,7 +468,7 @@ async function main() {
     assert(!cancelledRow?.reminderSentAtISO, 'a cancelled interview is never reminded');
 
     const again2 = await call('POST', '/api/interviews/reminders', A, {});
-    assert(again2.status === 200 && again2.json.reminders.sent === 0 && smtp.messages.length === beforeCount + 1, 'the same reminder is never sent twice');
+    assert(again2.status === 200 && again2.json.reminders.sent === 0 && smtp.messages.length === beforeCount + 2, 'the same reminder is never sent twice');
     const otherOrgRun = await call('POST', '/api/interviews/reminders', B, {});
     assert(otherOrgRun.status === 200 && otherOrgRun.json.reminders.due === 0, 'another workspace cannot trigger (or see) these reminders', JSON.stringify(otherOrgRun.json?.reminders));
 

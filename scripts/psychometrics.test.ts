@@ -21,6 +21,7 @@
  *
  * Run with: npm run build && npx tsx scripts/psychometrics.test.ts
  */
+import { localTestPort } from './local-test-port';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import net from 'net';
@@ -130,7 +131,7 @@ async function main() {
 
   // -------------------------------------------------------------- the server
   const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-psych-'));
-  const PORT = 5000 + Math.floor(Math.random() * 90);
+  const PORT = await localTestPort();
   const BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,

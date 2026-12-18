@@ -84,7 +84,7 @@ async function main() {
         understanding: tpl.json.understanding,
         criteriaSource: 'template',
         location: 'تهران',
-        employmentType: 'full_time',
+        employmentType: 'full-time',
         extraNotes: 'مسلط به مسیریابی و فایروال؛ کار تیمی در تیم زیرساخت.',
       })
     ).json.job;
@@ -106,10 +106,42 @@ async function main() {
     assert(kit.title === 'کارشناس شبکه' && kit.text.includes('کارشناس شبکه'), 'from the opening’s own title');
     assert(kit.text.includes('تهران'), 'and its location');
     assert(kit.text.includes('تیم زیرساخت'), 'and the description HR wrote');
-    assert(kit.portalUrl === null && kit.text.includes('منتشر نشده'), 'while the ad is not public, it says so instead of inventing a link', String(kit.portalUrl));
+    assert(kit.portalUrl === null && !kit.text.includes('منتشر نشده'), 'internal portal instructions are not in candidate-facing copy', String(kit.portalUrl));
     assert(kit.missing.includes('لینک درخواست (آگهی عمومی نشده)'), 'and lists the missing link among what the board will ask', JSON.stringify(kit.missing));
     assert((kit.jsonLd as any)['@type'] === 'JobPosting' && (kit.jsonLd as any).title, 'the schema.org object travels with it');
     assert((await call('GET', `/api/jobs/${job.id}/publication-kit?board=nope`, A)).status === 400, 'an unknown board is refused');
+
+    const boardPath = `/api/jobs/${job.id}/publication-kit?board=jobinja&applyMode=board`;
+    const demoPath = `/api/jobs/${job.id}/publication-rehearsal`;
+    const boardDraft = (await call('GET', boardPath, A)).json.kit;
+    assert(boardDraft.applyMode === 'board' && boardDraft.missing.length === 0 && boardDraft.portalUrl === null,
+      'apply on the board does not require public Hovida portal');
+    assert(boardDraft.organizationName === 'شرکت الف' && boardDraft.draftVersion !== kit.draftVersion,
+      'preview identifies the organization and binds the apply mode');
+    const review = { board: 'jobinja', applyMode: 'board', draftVersion: boardDraft.draftVersion };
+    const first = await call('POST', demoPath, A, review);
+    const replay = await call('POST', demoPath, A, review);
+    assert(first.status === 200 && first.json.receipt?.mode === 'simulation' && first.json.receipt.status === 'pending_review' &&
+      first.json.receipt.published === false, 'approved draft gets a simulation-only receipt, not a live publication');
+    assert(replay.status === 200 && Boolean(first.json.receipt?.receiptId) &&
+      replay.json.receipt?.receiptId === first.json.receipt?.receiptId, 'lost response can be replayed and yields the same receipt');
+    assert((await call('POST', demoPath, A, { ...review, board: 'jobvision' })).json.code === 'STALE_PUBLICATION_DRAFT',
+      'approval cannot be reused for another board');
+    assert((await call('POST', demoPath, A, { ...review, applyMode: 'hovida' })).json.code === 'STALE_PUBLICATION_DRAFT',
+      'approval cannot be reused for another apply mode');
+    assert((await call('POST', demoPath, B, review)).status === 404, 'another company cannot approve the draft');
+    assert((await call('GET', `/api/jobs/${job.id}/publications`, A)).json.items.length === 0,
+      'the fake receipt never creates a real publication record');
+
+    assert((await call('PATCH', `/api/jobs/${job.id}`, A, { extraNotes: '' })).status === 200, 'the draft can be edited');
+    assert((await call('POST', demoPath, A, review)).status === 409, 'an edited draft invalidates previous approval');
+    const incomplete = (await call('GET', boardPath, A)).json.kit;
+    assert(incomplete.missing.includes('شرح شغل') && incomplete.jsonLd.description === '' &&
+      !incomplete.text.includes(tpl.json.understanding.plainExplanation), 'internal screening text never substitutes for the public description');
+    assert((await call('POST', demoPath, A, { ...review, draftVersion: incomplete.draftVersion })).json.code ===
+      'INCOMPLETE_PUBLICATION_DRAFT', 'no rehearsal is confirmed for a missing public description');
+    assert((await call('PATCH', `/api/jobs/${job.id}`, A, { extraNotes: 'شرح عمومیِ بازبینی‌شده' })).status === 200,
+      'a reviewed description can be set');
 
     // Publish it so the ad carries the workspace's own apply link.
     assert((await call('POST', `/api/jobs/${job.id}/publish`, A, { isPublic: true })).status === 200, 'the opening is published on the portal');
@@ -125,6 +157,7 @@ async function main() {
 
     const rec = await call('POST', `/api/jobs/${job.id}/publications`, A, {
       board: 'jobinja',
+      status: 'live',
       url: 'https://jobinja.ir/companies/example/jobs/123',
       note: 'بستهٔ ۳۰ روزه',
     });
@@ -139,14 +172,22 @@ async function main() {
     assert((await call('POST', `/api/jobs/${job.id}/publications`, A, { board: 'quera', url: 'javascript:alert(1)' })).status === 400, 'a non-http link is refused');
 
     const second = await call('POST', `/api/jobs/${job.id}/publications`, A, { board: 'quera' });
-    assert(second.status === 201 && second.json.item.url === null, 'a posting without a link is allowed (some boards give none yet)');
+    assert(second.status === 201 && second.json.item.url === null && second.json.item.status === 'submitted',
+      'without confirmation, a posting stays submitted, not live');
+    assert((await call('PATCH', `/api/publications/${second.json.item.id}`, A, { status: 'live' })).json.code === 'LIVE_URL_REQUIRED',
+      'no manual live status without a URL');
+    assert((await call('PATCH', `/api/publications/${second.json.item.id}`, A, {
+      status: 'live', url: 'https://quera.org.example.com/test'
+    })).json.code === 'WRONG_BOARD_URL', 'look-alike board hosts are refused for live status');
+    const correction = await call('PATCH', `/api/publications/${second.json.item.id}`, A, { status: 'changes_requested' });
+    assert(correction.json.item.status === 'changes_requested', 'board review corrections are distinct from live and submitted');
 
     // Status changes keep the record.
     const removed = await call('PATCH', `/api/publications/${item.id}`, A, { status: 'removed' });
     assert(removed.status === 200 && removed.json.item.status === 'removed', 'the posting can be marked removed', String(removed.status));
     assert(Boolean(removed.json.item.closedAtISO), 'with the moment it was taken down');
-    // The Quera row is still live; only the Jobinja one was taken down.
-    assert(removed.json.view.counts.live === 1 && removed.json.view.counts.removed === 1, 'and the counts follow', JSON.stringify(removed.json.view.counts));
+    // Quera needs correction; the manually confirmed Jobinja row was taken down.
+    assert(removed.json.view.counts.live === 0 && removed.json.view.counts.removed === 1, 'and the counts follow', JSON.stringify(removed.json.view.counts));
     assert((await call('PATCH', `/api/publications/${item.id}`, A, { status: 'weird' })).json.item.status === 'removed', 'an unknown status is ignored, not stored');
     assert((await call('PATCH', `/api/publications/${item.id}`, A, { url: 'ftp://x' })).status === 400, 'a non-http link update is refused');
 

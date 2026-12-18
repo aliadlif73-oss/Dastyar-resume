@@ -11,6 +11,7 @@
  *
  * Run with: npm run build && npx tsx scripts/automation-api.test.ts
  */
+import { localTestPort } from './local-test-port';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import net from 'net';
@@ -72,7 +73,7 @@ async function main() {
   const dist = path.join(process.cwd(), 'dist', 'server.cjs');
   if (!fs.existsSync(dist)) throw new Error('Run `npm run build` first.');
   const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-auto-'));
-  const PORT = 4100 + Math.floor(Math.random() * 200);
+  const PORT = await localTestPort();
   const BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,

@@ -110,6 +110,7 @@ export interface SourcingCsvSummary {
 /** Read-only status of the deployment's sourcing credential. */
 export interface SourcingStatusPublic {
   configured: boolean;
+  providerKind?: 'apify' | 'contract' | null;
   providerLabel: string;
   endpointHost: string | null;
   setupHint: string;
@@ -148,6 +149,8 @@ export interface EmailSettingsPublic {
   lastError: string | null;
   /** Only in the status payload: the address an email would actually leave from. */
   effectiveFromAddress?: string | null;
+  /** Shared email is disabled until this workspace explicitly opts in. */
+  allowSharedEmail?: boolean;
 }
 
 export type SentEmailStatus = 'sent' | 'failed';
@@ -229,11 +232,12 @@ export interface IntegrationsStatus {
 // ------------------------------------------------------------------- SMS ----
 
 /** Iranian SMS gateways the workspace can connect with its own account. */
-export type SmsProvider = 'kavenegar' | 'smsir';
+export type SmsProvider = 'kavenegar' | 'smsir' | 'melipayamak';
 
 export const SMS_PROVIDER_LABEL: Record<SmsProvider, string> = {
   kavenegar: 'کاوه‌نگار (Kavenegar)',
   smsir: 'sms.ir',
+  melipayamak: 'ملی‌پیامک',
 };
 
 export interface SmsSettingsPublic {
@@ -247,6 +251,8 @@ export interface SmsSettingsPublic {
   /** The line/number the message is sent from (shown as stored). */
   sender: string | null;
   hasApiKey: boolean;
+  /** Whether the provider's account name is stored; never return it. */
+  hasUsername?: boolean;
   lastTestAtISO: string | null;
   lastTestOk: boolean | null;
   lastError: string | null;
@@ -258,6 +264,8 @@ export interface SmsSettingsInput {
   provider: SmsProvider;
   /** Omitted on edit means «keep the stored key». */
   apiKey?: string;
+  /** Required for Meli Payamak; omit on edits to keep the stored username. */
+  username?: string;
   sender: string;
 }
 
@@ -265,6 +273,8 @@ export type SmsStatus = 'sent' | 'failed';
 
 export interface SentSms {
   id: string;
+  /** Provider acceptance reference, not confirmation of delivery. */
+  providerMessageId?: string | null;
   to: string;
   text: string;
   status: SmsStatus;

@@ -4,8 +4,9 @@ import { HovidaLogo } from '../components/brand/Logo';
 import { Button, Callout, Chip, IconButton, Spinner, TextInput, toast } from '../components/ui';
 import { api } from '../lib/api';
 import { toPersianDigits } from '../lib/format';
+import { selectedRoomMediaPath, type RoomMediaPath } from '../lib/roomMediaPath';
 import { useTitle } from '../lib/useTitle';
-import type { InterviewRoom as HostRoom, PublicRoom, RoomChatLine, RoomPoll, RoomSignal } from '../types/room';
+import type { InterviewRoom as HostRoom, PublicRoom, RoomChatLine, RoomIceConfig, RoomPoll, RoomSignal } from '../types/room';
 
 type Phase = 'loading' | 'missing' | 'lobby' | 'connecting' | 'live' | 'ended';
 type Role = 'host' | 'candidate';
@@ -14,8 +15,8 @@ type Role = 'host' | 'candidate';
  * «اتاق مصاحبهٔ زنده» — the call itself.
  *
  * The server only carries a handful of short messages so the two browsers can
- * find each other; the video and the voice go straight from one browser to the
- * other and are never recorded, uploaded or stored. Everything visible here is
+ * find each other; audio and video use the browser's selected direct or relay
+ * path and are not recorded or stored by the app. Everything visible here is
  * said plainly: who is on the other side, whether the network really connected,
  * and — when it cannot connect — that a direct connection is not always
  * possible and a phone call is the honest fallback.
@@ -38,8 +39,9 @@ export default function InterviewRoom({ token }: { token: string }) {
   const [chatOpen, setChatOpen] = useState(true);
   const [screenOn, setScreenOn] = useState(false);
   const [peerScreen, setPeerScreen] = useState(false);
-  /** The workspace's own relay credentials for this side (host sees its own). */
-  const [iceOverride, setIceOverride] = useState<{ servers: PublicRoom['iceServers']; relayConfigured: boolean; note: string } | null>(null);
+  const [iceOverride, setIceOverride] = useState<RoomIceConfig | null>(null);
+  const [mediaPath, setMediaPath] = useState<RoomMediaPath>('unknown');
+  const relaySource = iceOverride?.relaySource ?? meta?.relaySource;
 
   const localRef = useRef<HTMLVideoElement | null>(null);
   const remoteRef = useRef<HTMLVideoElement | null>(null);
@@ -90,6 +92,29 @@ export default function InterviewRoom({ token }: { token: string }) {
       alive = false;
     };
   }, [token]);
+
+  useEffect(() => {
+    if (netState !== 'connected' || !pcRef.current) {
+      setMediaPath('unknown');
+      return;
+    }
+    const pc = pcRef.current;
+    let active = true;
+    const readPath = async () => {
+      try {
+        const path = selectedRoomMediaPath(await pc.getStats());
+        if (active && pcRef.current === pc) setMediaPath(path);
+      } catch {
+        if (active && pcRef.current === pc) setMediaPath('unknown');
+      }
+    };
+    void readPath();
+    const timer = window.setInterval(() => void readPath(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [netState]);
 
   const send = useCallback(
     async (kind: RoomSignal['kind'], payload: string) => {
@@ -258,8 +283,7 @@ export default function InterviewRoom({ token }: { token: string }) {
     setMicOn(stream.getAudioTracks().length > 0);
     setCamOn(stream.getVideoTracks().length > 0);
 
-    // Host and candidate each get their own credentials; the relay never sees a
-    // permanent secret in a page a stranger opened.
+    // Host and candidate get their respective ICE config from the room API.
     const pc = new RTCPeerConnection({ iceServers: iceOverride?.servers || meta?.iceServers || [] });
     pcRef.current = pc;
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
@@ -430,10 +454,19 @@ export default function InterviewRoom({ token }: { token: string }) {
                     {meta.scheduledStartJalali}
                   </span>
                 )}
-                {(iceOverride?.relayConfigured ?? meta.relayConfigured) ? (
-                  <Chip tone="brand">رلهٔ TURN سازمان وصل است</Chip>
-                ) : (
-                  <Chip tone="outline">تماس مستقیم (بدون رله)</Chip>
+                <Chip tone="outline">
+                  {relaySource === 'company'
+                    ? 'گزینهٔ اتصال: رلهٔ سازمان'
+                    : relaySource === 'operator'
+                      ? 'گزینهٔ اتصال: رلهٔ پلتفرم'
+                      : relaySource === 'none'
+                        ? 'گزینهٔ اتصال: فقط مستقیم'
+                        : 'تنظیمات مسیر تماس نامشخص است'}
+                </Chip>
+                {netState === 'connected' && (
+                  <Chip tone="brand">
+                    {mediaPath === 'direct' ? 'مسیر فعلی: مستقیم' : mediaPath === 'relay' ? 'مسیر فعلی: با رله' : 'مسیر فعلی: نامشخص'}
+                  </Chip>
                 )}
               </div>
 
@@ -467,8 +500,12 @@ export default function InterviewRoom({ token }: { token: string }) {
                       {netState === 'failed' ? (
                         <>
                           <WifiOff className="w-6 h-6" />
-                          <span>اتصال مستقیم برقرار نشد — شبکه اجازه نداد.</span>
-                          <span className="text-white/50 text-[11.5px]">برای این حالت به سرور میانی (TURN) نیاز است که در دسترس نیست؛ تماس تلفنی مطمئن‌تر است.</span>
+                          <span>اتصال تماس برقرار نشد.</span>
+                          <span className="text-white/50 text-[11.5px]">
+                            {relaySource === 'none'
+                              ? 'برای این اتاق رله‌ای در اختیار مرورگر نیست. شبکهٔ دیگری، Meet یا تماس تلفنی را امتحان کنید.'
+                              : 'از این خطا نمی‌شود علت را تشخیص داد. شبکهٔ دیگری، Meet یا تماس تلفنی را امتحان کنید.'}
+                          </span>
                         </>
                       ) : (
                         <>

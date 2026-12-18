@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import * as db from '../db';
 import { actorOf, ctxOf, hasRole, requireRole } from '../auth';
 import { buildTemplateUnderstanding, calibrate, evaluateResume, repairUnderstanding, understandJob } from '../ai/screening';
@@ -6,7 +7,7 @@ import type { AiFile } from '../ai/provider';
 import { ingestDocument, labelForFileName } from '../ingest';
 import { systemSettings } from '../platform';
 import { assessText } from '../../src/lib/officeText';
-import type { CandidateEvaluation, EmploymentType, EvaluationMeta, JobStatus, Recommendation, RoleDoc, ScreeningAnswers } from '../../src/types/screening';
+import type { CandidateEvaluation, EmploymentType, EvaluationMeta, JobStatus, Recommendation, ResumeExportBoard, ResumeRecord, RoleDoc, ScreeningAnswers } from '../../src/types/screening';
 import type { Department } from '../../src/types/app';
 import { matchesSearch } from '../../src/lib/normalizeFa';
 import { tehranIsoFromJalali } from '../tehran-time';
@@ -465,6 +466,82 @@ export function jobRoutes(): express.Router {
     db.updateJob(org.id, job.id, { analysisStatus: state === 'start' ? 'processing' : 'cancelled' });
     res.json({ job: db.getJob(org.id, job.id) });
   });
+
+  // Protect identical retries within one server process. The durable marker
+  // on the resume handles a later retry after a normal server restart.
+  const activeExportRequests = new Map<string, Promise<ResumeRecord>>();
+  r.post(
+    '/jobs/:id/resume-export',
+    requireRole('member'),
+    h(async (req, res) => {
+      const { org, user } = ctxOf(req);
+      const job = db.getJob(org.id, req.params.id);
+      if (!job) return res.status(404).json({ error: 'فرصت شغلی یافت نشد.', code: 'JOB_NOT_FOUND' });
+      if (blockedByJob(req, res, job)) return;
+      const { requestId, board } = req.body ?? {};
+      if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) {
+        return res.status(400).json({ error: 'شناسهٔ ورود معتبر نیست.' });
+      }
+      if (!(['jobvision', 'jobinja', 'other'] as unknown[]).includes(board)) {
+        return res.status(400).json({ error: 'منبع فایل را مشخص کنید.' });
+      }
+      const fileName = str(req.body?.fileName, 200);
+      const base64 = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64 : '';
+      const maxMb = systemSettings().maxFileMb;
+      if (base64.length * 0.75 > maxMb * 1024 * 1024 + 2) {
+        return res.status(413).json({ error: 'حجم فایل بیش از حد مجاز است.' });
+      }
+      if (!fileName || /[/\\]/.test(fileName) || !base64 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+        return res.status(400).json({ error: 'نام یا محتوای فایل معتبر نیست.' });
+      }
+      const original = Buffer.from(base64, 'base64');
+      if (!original.length || original.length > maxMb * 1024 * 1024) {
+        return res.status(400).json({ error: 'فایل خالی یا بیش از حد مجاز است.' });
+      }
+      const stableId = requestId.toLowerCase();
+      const scope = JSON.stringify([org.id, job.id, stableId]);
+      const match = (record: ResumeRecord) =>
+        record.exportImport?.board === board && record.fileName === fileName &&
+        record.fileHash === createHash('sha256').update(original).digest('hex');
+      let replayed = true;
+      let operation = activeExportRequests.get(scope);
+      if (!operation) {
+        const previous = db.findResumeByExportRequest(org.id, job.id, stableId);
+        if (previous) {
+          operation = Promise.resolve(previous);
+        } else {
+          if (job.status === 'closed') return res.status(409).json({ error: 'این آگهی بسته شده است.', code: 'JOB_CLOSED' });
+          replayed = false;
+          operation = db.saveEvaluation({
+            job,
+            uploadedBy: user.id,
+            fileName,
+            extractedText: '',
+            unjudgeableReason: 'وارد شده؛ هنوز تحلیل نشده است.',
+            fileBase64: base64,
+            exportImport: { board: board as ResumeExportBoard, requestId: stableId },
+          });
+          activeExportRequests.set(scope, operation);
+        }
+      }
+      try {
+        const record = await operation;
+        if (!match(record)) return res.status(409).json({ error: 'این شناسه قبلاً برای فایل دیگری استفاده شده است.', code: 'IMPORT_CONFLICT' });
+        if (!(await db.flushSave(30_000))) {
+          return res.status(503).json({ error: 'ثبت قطعی هنوز تأیید نشده است؛ همان فایل را دوباره امتحان کنید.', code: 'IMPORT_PENDING' });
+        }
+        // No candidate data is required in the receipt, especially in blind mode.
+        return res.status(replayed ? 200 : 201).json({ id: record.id, replayed });
+      } catch (error) {
+        if (error instanceof db.JobGoneError) return res.status(404).json({ error: error.message, code: error.code });
+        if (error instanceof db.ResumeImportClosedError) return res.status(409).json({ error: error.message, code: 'JOB_CLOSED' });
+        if (error instanceof db.ResumeOriginalSaveError) return res.status(503).json({ error: error.message, code: 'IMPORT_RETRY' });
+        throw error;
+      } finally {
+        if (!replayed && activeExportRequests.get(scope) === operation) activeExportRequests.delete(scope);
+      }
+    })
+  );
 
   r.post(
     '/jobs/:id/evaluate',

@@ -75,7 +75,7 @@ import type {
 } from '../src/types/app';
 import { cloneDefaultDepartments } from '../src/shared/departments';
 import { tehranJalaliOf, tehranNow, tehranWallDate } from './tehran-time';
-import type { InterviewRecord, SentEmail, SentSms, SourcingSearch } from '../src/types/integrations';
+import type { InterviewRecord, SentEmail, SentSms, SmsProvider, SourcingSearch } from '../src/types/integrations';
 import type { InterviewRoom } from '../src/types/room';
 import type { AutomationProposal, AutomationSettings } from '../src/types/automation';
 import type { JobOffer, OfferStatus } from '../src/types/offers';
@@ -281,6 +281,8 @@ export interface StoreSnapshot {
 
 /** Encrypted connection material for one workspace. */
 export interface OrgSecrets {
+  /** Explicit per-workspace consent; legacy and new workspaces default to own email only. */
+  allowSharedEmail?: boolean;
   email?: {
     host: string;
     port: number;
@@ -298,8 +300,9 @@ export interface OrgSecrets {
   };
   /** Iranian SMS gateway (Kavenegar / sms.ir) — the API key is encrypted. */
   sms?: {
-    provider: 'kavenegar' | 'smsir';
+    provider: SmsProvider;
     apiKeyEnc: string;
+    usernameEnc?: string;
     sender: string;
     lastTestAtISO: string | null;
     lastTestOk: boolean | null;
@@ -776,7 +779,11 @@ export type ApiKeyRow = ApiKeyPublic & { orgId: string; hash: string; createdByI
  */
 export type WebhookEndpointRow = WebhookEndpointPublic & { orgId: string; urlEnc: string; secretEnc: string };
 export type WebhookDeliveryRow = WebhookDeliveryPublic & { orgId: string };
-export type InterviewRecordRow = InterviewRecord & { orgId: string };
+export type InterviewRecordRow = InterviewRecord & {
+  orgId: string;
+  /** SMTP-accepted reminder recipients, not yet necessarily the entire panel. */
+  reminderAcceptedTo?: string[];
+};
 
 /**
  * A live interview room. Only the browser's addressing messages travel through
@@ -2221,6 +2228,18 @@ export class JobGoneError extends Error {
   }
 }
 
+export class ResumeOriginalSaveError extends Error {
+  constructor() { super('ذخیرهٔ اصل رزومه انجام نشد. همان فایل را دوباره امتحان کنید.'); }
+}
+
+export class ResumeImportClosedError extends Error {
+  constructor() { super('این فرصت شغلی بسته شده است.'); }
+}
+
+export function findResumeByExportRequest(orgId: string, jobId: string, requestId: string): ResumeRecord | undefined {
+  return resumesOfJob(jobId).find((rec) => rec.orgId === orgId && rec.exportImport?.requestId === requestId);
+}
+
 export async function saveEvaluation(input: {
   job: Job;
   uploadedBy: string | null;
@@ -2229,6 +2248,8 @@ export async function saveEvaluation(input: {
   unjudgeableReason: string | null;
   /** Set when the candidate came from a sourcing search instead of an upload. */
   source?: ResumeRecord['source'];
+  exportImport?: ResumeRecord['exportImport'];
+  requireOriginalFile?: boolean;
   fileBase64?: string;
   evaluation?: CandidateEvaluation;
   errorMessage?: string;
@@ -2241,6 +2262,12 @@ export async function saveEvaluation(input: {
   const id = uid('res');
   if (jobs.get(job.id) !== job) throw new JobGoneError();
   const file = await writeResumeFile(job.orgId || 'legacy', job.id, id, input.fileName, input.fileBase64);
+  // An import receipt may not refer to an application with a missing original.
+  if ((input.requireOriginalFile || input.exportImport) && !file) throw new ResumeOriginalSaveError();
+  if (input.exportImport && job.status === 'closed') {
+    deleteFileQuietly(file?.relPath);
+    throw new ResumeImportClosedError();
+  }
   // Deleted (or its workspace removed) while the file was being written.
   if (jobs.get(job.id) !== job) {
     deleteFileQuietly(file?.relPath);
@@ -2268,6 +2295,7 @@ export async function saveEvaluation(input: {
     fileSize: file?.size ?? null,
     extractedText: (input.extractedText || '').slice(0, 20000),
     source: input.source ?? null,
+    ...(input.exportImport ? { exportImport: input.exportImport } : {}),
     unjudgeableReason: input.unjudgeableReason,
     errorMessage: isError ? input.errorMessage || 'خطا در تحلیل' : null,
     candidateName: ev?.candidateName || null,
@@ -4075,8 +4103,8 @@ export function setSharedSecretsSource(fn: SharedSecretsSource | null) {
 }
 
 /**
- * What the workspace actually sends with: its own credentials when present,
- * otherwise the deployment-wide fallback. Call sites that *send* (mail, SMS)
+ * What the workspace actually sends with: its own credentials when present.
+ * Shared mail requires workspace opt-in; SMS keeps its existing policy. Call sites that *send* (mail, SMS)
  * use this; call sites that *edit* keep using getOrgSecrets so the settings
  * form never shows somebody else's mailbox as if it were the workspace's.
  */
@@ -4091,7 +4119,7 @@ export function resolveOrgSecrets(orgId: string): OrgSecrets {
   }
   if (!shared.email && !shared.sms) return own;
   const next: OrgSecrets = { ...own };
-  if (!next.email && shared.email) next.email = { ...shared.email, source: shared.email.source ?? 'shared' };
+  if (!next.email && own.allowSharedEmail === true && shared.email) next.email = { ...shared.email, source: shared.email.source ?? 'shared' };
   if (!next.sms && shared.sms) next.sms = { ...shared.sms, source: shared.sms.source ?? 'shared' };
   return next;
 }
@@ -4464,6 +4492,8 @@ export function reports(orgId: string, range: ReportRange): ReportsData {
     referral: 'معرفی همکار',
     linkedin: 'جست‌وجوی استعداد',
     direct: 'بارگذاری دستی',
+    jobvision: 'خروجی دستی جاب‌ویژن',
+    jobinja: 'خروجی دستی جابینجا',
   };
   const isHired = (r: ResumeRecord) => {
     if (r.decisionStatus === 'approved' && r.stageId) {
@@ -4475,7 +4505,7 @@ export function reports(orgId: string, range: ReportRange): ReportsData {
   };
   const sourceMap = new Map<ResumeSourceKind, { count: number; hired: number }>();
   for (const r of inRange) {
-    const kind: ResumeSourceKind = (r.source?.kind as ResumeSourceKind) || 'direct';
+    const kind: ResumeSourceKind = r.source?.kind || (r.exportImport?.board === 'other' ? 'direct' : r.exportImport?.board) || 'direct';
     const row = sourceMap.get(kind) || { count: 0, hired: 0 };
     row.count++;
     if (isHired(r)) row.hired++;

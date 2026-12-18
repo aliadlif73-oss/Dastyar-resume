@@ -37,7 +37,7 @@ export interface BookInterviewResult {
 }
 
 function publicInterview(row: db.InterviewRecordRow) {
-  const { orgId: _o, ...rest } = row;
+  const { orgId: _o, reminderAcceptedTo: _accepted, ...rest } = row;
   return rest;
 }
 

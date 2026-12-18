@@ -574,6 +574,12 @@ export function CandidatePanel({ record, jobTitle, criteria, stages, onChange, o
             از این رزومه فایل، متن یا راه ارتباطی معتبری استخراج نشد؛ بنابراین نه «جدید» و نه «تکراری» برچسب خورده است.
           </Callout>
         )}
+        {record.exportImport && (
+          <p className="mt-3 text-[12px] text-ink-3">
+            منبع: {record.exportImport.board === 'jobvision' ? 'خروجی دستی جاب‌ویژن' : record.exportImport.board === 'jobinja' ? 'خروجی دستی جابینجا' : 'فایل انتخاب‌شده توسط تیم استخدام'}.
+            {!record.analysisHistory.length && ' هنوز تحلیل نشده است.'}
+          </p>
+        )}
         {record.source?.kind === 'linkedin' && (
           <div className="mt-3 rounded-[10px] border border-line-2 bg-canvas px-3 py-2">
             <p className="text-[12px] font-semibold text-ink-2 flex flex-wrap items-center gap-1.5">

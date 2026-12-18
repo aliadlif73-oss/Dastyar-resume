@@ -79,11 +79,12 @@ export const JOB_BOARD_LABEL: Record<JobBoardId, string> = Object.fromEntries(
   JOB_BOARDS.map((b) => [b.id, b.label])
 ) as Record<JobBoardId, string>;
 
-export type PublicationStatus = 'submitted' | 'live' | 'expired' | 'removed';
+export type PublicationStatus = 'submitted' | 'changes_requested' | 'live' | 'expired' | 'removed';
 
 export const PUBLICATION_STATUS_LABEL: Record<PublicationStatus, string> = {
   submitted: 'فرستاده شد — منتظر تأیید جاب‌بورد',
-  live: 'منتشر شده',
+  changes_requested: 'نیاز به اصلاح در جاب‌بورد',
+  live: 'منتشر شده (تأیید دستی)',
   expired: 'مهلتش گذشته',
   removed: 'برداشته شد',
 };
@@ -118,8 +119,13 @@ export interface PublicationsView {
 }
 
 /** The paste-ready ad for one board. Plain text on purpose: every board takes it. */
+export type PublicationApplyMode = 'board' | 'hovida';
+
 export interface PublicationKit {
   board: JobBoardId;
+  applyMode: PublicationApplyMode;
+  organizationName: string;
+  draftVersion: string;
   boardLabel: string;
   title: string;
   text: string;
@@ -129,4 +135,15 @@ export interface PublicationKit {
   requires: string;
   /** Things the board will ask for that we do not invent. */
   missing: string[];
+}
+
+/** Receipt for the non-publishing board rehearsal; never a real posting ID. */
+export interface PublicationDryRunReceipt {
+  mode: 'simulation';
+  receiptId: string;
+  draftVersion: string;
+  board: JobBoardId;
+  applyMode: PublicationApplyMode;
+  status: 'pending_review';
+  published: false;
 }

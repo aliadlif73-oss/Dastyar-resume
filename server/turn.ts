@@ -16,13 +16,14 @@
  *     reads the page can relay through your server until you change it, and the
  *     settings card says so in those words.
  *
- * Nothing here is invented: with no settings the answer is «relay: none».
+ * The stored workspace settings and effective per-room browser configuration
+ * are reported separately; neither proves that media selected a relay.
  */
 import crypto from 'crypto';
 import * as db from './db';
 import { decryptSecret, encryptSecret } from './secret';
 import { toPersianDigits } from '../src/utils/jalali';
-import type { OrgPublic } from '../src/types/app';
+import type { RoomIceConfig } from '../src/types/room';
 
 /** The always-available part: two public STUN servers, no account needed. */
 const STUN_ONLY = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
@@ -38,7 +39,25 @@ function envIce(): IceServer[] | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length) return parsed.slice(0, 4);
+    if (!Array.isArray(parsed)) return null;
+    const servers: IceServer[] = [];
+    for (const entry of parsed.slice(0, 4)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const urls: unknown[] = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+      const usable = urls.filter((url): url is string => {
+        if (typeof url !== 'string') return false;
+        if (/^stuns?:[^\s]+$/i.test(url)) return true;
+        return /^turns?:[^\s]+$/i.test(url) &&
+          typeof entry.username === 'string' && entry.username.trim().length > 0 &&
+          typeof entry.credential === 'string' && entry.credential.trim().length > 0;
+      });
+      if (!usable.length) continue;
+      servers.push({
+        urls: usable,
+        ...(usable.some((url) => /^turns?:/i.test(url)) ? { username: entry.username, credential: entry.credential } : {}),
+      });
+    }
+    return servers.length ? servers : null;
   } catch {
     // A malformed value must not break the call: fall through to STUN.
   }
@@ -53,7 +72,7 @@ export interface IceServer {
 
 export interface TurnPublicStatus {
   configured: boolean;
-  /** Human-readable server list, exactly what the browser will receive. */
+  /** Addresses saved by the workspace; not proof of effective or selected relay. */
   urls: string[];
   /** «secret» = ephemeral HMAC credentials, «static» = fixed user/password. */
   mode: 'secret' | 'static' | 'none';
@@ -87,10 +106,10 @@ export function turnStatus(orgId: string): TurnPublicStatus {
   const mode: TurnPublicStatus['mode'] = !row || urls.length === 0 ? 'none' : row.secretEnc ? 'secret' : 'static';
   const note =
     mode === 'none'
-      ? 'رله‌ای تنظیم نشده است؛ تماس مستقیم است. روی شبکهٔ شرکتی که اتصال مستقیم را می‌بندد، ممکن است تماس برقرار نشود.'
+      ? 'رله‌ای برای این سازمان ثبت نشده است. گزینهٔ واقعی تماس در اتاق مصاحبه نشان داده می‌شود.'
       : mode === 'secret'
-        ? `رلهٔ خودتان وصل است؛ هر تماس گذرواژهٔ موقت ${toPersianDigits(row?.ttlMin || 60)} دقیقه‌ای می‌گیرد (HMAC از کلید مشترک).`
-        : 'رلهٔ خودتان با نام کاربری و گذرواژهٔ ثابت وصل است؛ برای امنیت بیشتر، کلید مشترک (static-auth-secret) را ترجیح دهید.';
+        ? `رلهٔ سازمان ثبت شده است؛ برای تنظیمات معتبر، هر تماس گذرواژهٔ موقت ${toPersianDigits(row?.ttlMin || 60)} دقیقه‌ای می‌گیرد (HMAC از کلید مشترک).`
+        : 'رلهٔ سازمان با نام کاربری و گذرواژهٔ ثابت ثبت شده است؛ برای امنیت بیشتر، کلید مشترک (static-auth-secret) را ترجیح دهید.';
   return {
     configured: mode !== 'none',
     urls,
@@ -105,35 +124,43 @@ export function turnStatus(orgId: string): TurnPublicStatus {
   };
 }
 
-/** What the browser actually receives. Ephemeral credentials never repeat. */
-export function iceServersFor(orgId: string, who: 'host' | 'candidate' = 'host'): IceServer[] {
+/** One result describes the exact browser configuration, without implying which ICE pair wins. */
+export function roomIceFor(orgId: string, who: 'host' | 'candidate'): RoomIceConfig {
   const row = raw(orgId);
   const turnUrls = urlsOf(row?.urls);
-  if (!row || turnUrls.length === 0) return envIce() || [...STUN_ONLY];
-
-  if (row.secretEnc) {
-    const secret = decryptSecret(row.secretEnc);
-    if (!secret) return envIce() || [...STUN_ONLY]; // a broken key must not break the call
-    const ttlSec = Math.min(Math.max(row.ttlMin || 60, 5), 1440) * 60;
-    const username = `${Math.floor(Date.now() / 1000) + ttlSec}:${who}`;
-    const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
-    // STUN first (cheaper, direct), the relay as the fallback path.
-    return [...STUN_ONLY, { urls: turnUrls, username, credential }];
+  const companyConfigured = turnUrls.length > 0;
+  let workspaceRelay: IceServer | undefined;
+  if (row && companyConfigured) {
+    if (row.secretEnc) {
+      const secret = decryptSecret(row.secretEnc);
+      if (secret) {
+        const ttlSec = Math.min(Math.max(row.ttlMin || 60, 5), 1440) * 60;
+        const username = `${Math.floor(Date.now() / 1000) + ttlSec}:${who}`;
+        const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+        workspaceRelay = { urls: turnUrls, username, credential };
+      }
+    } else {
+      const username = row.usernameEnc ? decryptSecret(row.usernameEnc) : null;
+      const credential = row.credentialEnc ? decryptSecret(row.credentialEnc) : null;
+      if (username && credential) workspaceRelay = { urls: turnUrls, username, credential };
+    }
   }
 
-  const username = row.usernameEnc ? decryptSecret(row.usernameEnc) : null;
-  const credential = row.credentialEnc ? decryptSecret(row.credentialEnc) : null;
-  if (!username || !credential) return envIce() || [...STUN_ONLY];
-  return [...STUN_ONLY, { urls: turnUrls, username, credential }];
-}
+  const servers = workspaceRelay ? [...STUN_ONLY, workspaceRelay] : envIce() || [...STUN_ONLY];
+  const relaySource = workspaceRelay ? 'company' : servers.some(({ urls }) =>
+    (typeof urls === 'string' ? [urls] : urls).some((url) => /^turns?:/i.test(url))
+  ) ? 'operator' : 'none';
+  const fallbackExplanation = companyConfigured && relaySource !== 'company'
+    ? 'تنظیمات رلهٔ سازمان برای این تماس قابل استفاده نیست. '
+    : '';
+  const privacyNote = 'صدا و تصویر روی سرور برنامه ضبط نمی‌شود.';
+  const note = relaySource === 'company'
+    ? `مرورگر می‌تواند مستقیم وصل شود یا در صورت نیاز از رلهٔ سازمان استفاده کند. ${privacyNote}`
+    : relaySource === 'operator'
+      ? `${fallbackExplanation}در صورت نیاز، مرورگر از رلهٔ پلتفرم استفاده می‌کند. ${privacyNote}`
+      : `${fallbackExplanation}رله‌ای در اختیار مرورگر نیست؛ اگر شبکه اجازهٔ تماس مستقیم ندهد، از گزینهٔ دیگری مثل Meet استفاده کنید. ${privacyNote}`;
 
-/** `relayNote` for the call page: what will happen, before it happens. */
-export function relayNote(org: OrgPublic | null | undefined): string {
-  const status = org ? turnStatus(org.id) : null;
-  if (status?.configured) {
-    return 'این تماس مستقیم بین دو مرورگر است (WebRTC) و تصویر و صدا روی سرور هویدا نمی‌رود؛ اگر اتصال مستقیم ممکن نباشد، از رلهٔ خودِ سازمان عبور می‌کند. هیچ ضبطی انجام نمی‌شود.';
-  }
-  return 'این تماس مستقیم بین دو مرورگر است (WebRTC)؛ تصویر و صدا از سرور هویدا عبور نمی‌کند و ضبط نمی‌شود. رلهٔ TURN تنظیم نشده است، پس اگر شبکهٔ سازمان شما اتصال مستقیم را ببندد، تماس برقرار نمی‌شود — در آن صورت از تماس تلفنی یا Meet استفاده کنید.';
+  return { servers, relayConfigured: relaySource !== 'none', relaySource, note };
 }
 
 export interface TurnInput {

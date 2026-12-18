@@ -25,7 +25,7 @@ import { useAsync } from '../../lib/useAsync';
 import { SsoCard } from '../../components/settings/SsoCard';
 import type { ChatProvider, ChatStatusPublic, EmailSettingsPublic, SmsProvider, SmsSettingsPublic } from '../../types/integrations';
 import type { TurnStatusPublic } from '../../types/room';
-import { CHAT_EVENT_LABEL } from '../../types/integrations';
+import { CHAT_EVENT_LABEL, SMS_PROVIDER_LABEL } from '../../types/integrations';
 
 const HOST_PRESETS: { id: string; label: string; host: string; port: number; secure: boolean; hint: string }[] = [
   { id: 'gmail', label: 'Gmail / Google Workspace', host: 'smtp.gmail.com', port: 465, secure: true, hint: 'در حساب گوگل «App Password» بسازید (نیازمند تأیید دومرحله‌ای).' },
@@ -54,6 +54,9 @@ function EmailCard() {
   const [testing, setTesting] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; error: string | null } | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
+  const [confirmShared, setConfirmShared] = useState(false);
+  const [changingPolicy, setChangingPolicy] = useState(false);
+  const emailBusy = saving || testing || changingPolicy;
 
   // Seed once from the server: a refresh must not wipe what the admin is typing.
   useEffect(() => {
@@ -101,7 +104,7 @@ function EmailCard() {
       });
       status.setData((d) => (d ? { ...d, email } : d));
       setForm((f) => ({ ...f, password: '' }));
-      toast('اتصال ایمیل سازمان برقرار شد.');
+      toast('اتصال به سرور ایمیل تأیید شد؛ ایمیلی ارسال نشد.');
     } catch (e: any) {
       setTest({ ok: false, error: e?.message || 'ذخیره ممکن نشد.' });
       toast(e?.message || 'اتصال ایمیل برقرار نشد.', 'error');
@@ -116,7 +119,7 @@ function EmailCard() {
     try {
       const r = await api.integrations.testEmail();
       setTest(r);
-      toast(r.ok ? 'اتصال ایمیل سالم است.' : r.error || 'اتصال ایمیل برقرار نشد.', r.ok ? 'success' : 'error');
+      toast(r.ok ? 'اتصال به سرور تأیید شد؛ ایمیلی ارسال نشد.' : r.error || 'اتصال ایمیل برقرار نشد.', r.ok ? 'success' : 'error');
     } catch (e: any) {
       setTest({ ok: false, error: e?.message || 'آزمایش ممکن نشد.' });
     } finally {
@@ -124,7 +127,24 @@ function EmailCard() {
     }
   };
 
+  const setShared = async (enabled: boolean) => {
+    setChangingPolicy(true);
+    setTest(null);
+    try {
+      const { email } = await api.integrations.setSharedEmailFallback(enabled);
+      status.setData((d) => (d ? { ...d, email } : d));
+      setConfirmShared(false);
+      toast(enabled ? 'استفاده از صندوق مشترک مجاز شد.' : 'استفاده از صندوق مشترک غیرفعال شد.');
+    } catch (e: any) {
+      toast(e?.message || 'تغییر تنظیم صندوق مشترک ممکن نشد.', 'error');
+    } finally {
+      setChangingPolicy(false);
+    }
+  };
+
   const disconnect = async () => {
+    setChangingPolicy(true);
+    setTest(null);
     try {
       const { email } = await api.integrations.disconnectEmail();
       status.setData((d) => (d ? { ...d, email } : d));
@@ -132,6 +152,8 @@ function EmailCard() {
       toast('اتصال ایمیل سازمان قطع شد.');
     } catch (e: any) {
       toast(e?.message || 'قطع اتصال ممکن نشد.', 'error');
+    } finally {
+      setChangingPolicy(false);
     }
   };
 
@@ -163,10 +185,24 @@ function EmailCard() {
       {!canEdit && <Callout tone="info" className="mb-4">فقط مالک یا مدیر فضای کاری می‌تواند اتصال ایمیل را تغییر دهد.</Callout>}
       {!email?.configured && email?.active && (
         <Callout tone="info" icon={ShieldCheck} className="mb-4">
-          این فضای کاری صندوق اختصاصی ندارد و ایمیل‌ها با{' '}
-          <span className="font-semibold">{email.source === 'env' ? 'تنظیمات سرور' : 'صندوق مشترک سامانه'}</span> ارسال می‌شوند. اگر
-          می‌خواهید نامه‌ها از حساب خودتان برود، فرم زیر را پر کنید؛ از آن لحظه صندوق اختصاصی جای مشترک را می‌گیرد.
+          مدیر این فضای کاری استفاده از صندوق مشترک را فعال کرده است. فرستنده:{' '}
+          <b dir="ltr">{email.effectiveFromAddress}</b>. اگر صندوق سازمان را وصل کنید، آن صندوق در اولویت است.
         </Callout>
+      )}
+      {email && canEdit && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            loading={changingPolicy}
+            disabled={emailBusy}
+            onClick={() => email.allowSharedEmail ? void setShared(false) : setConfirmShared(true)}
+          >
+            {email.allowSharedEmail ? 'غیرفعال‌کردن صندوق مشترک' : 'اجازهٔ استفاده از صندوق مشترک'}
+          </Button>
+          <span className="text-[12px] text-ink-3">
+            {email.allowSharedEmail ? 'مجاز است، فقط اگر صندوق سازمان وصل نباشد و صندوق مشترک در دسترس باشد.' : 'اختیاری و پیش‌فرض خاموش است.'}
+          </span>
+        </div>
       )}
       {status.loading && <p className="text-[13px] text-ink-3">در حال خواندن وضعیت اتصال…</p>}
       {!status.loading && (
@@ -248,7 +284,7 @@ function EmailCard() {
 
           {test && (
             <Callout tone={test.ok ? 'brand' : 'danger'} icon={test.ok ? CheckCircle2 : AlertTriangle}>
-              {test.ok ? 'اتصال به سرور ایمیل برقرار شد.' : test.error}
+              {test.ok ? 'اتصال و ورود به سرور ایمیل تأیید شد. این آزمون، ارسال یا رسیدن ایمیل به صندوق گیرنده را بررسی نمی‌کند.' : test.error}
             </Callout>
           )}
           {!test && email?.lastTestOk === false && email.lastError && (
@@ -260,14 +296,14 @@ function EmailCard() {
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {canEdit && (
               <>
-                <Button icon={Save} onClick={save} loading={saving} disabled={!form.host || !form.username || !form.fromAddress || (!form.password && !email?.hasPassword)}>
+                <Button icon={Save} onClick={save} loading={saving} disabled={emailBusy || !form.host || !form.username || !form.fromAddress || (!form.password && !email?.hasPassword)}>
                   ذخیره و آزمون اتصال
                 </Button>
-                <Button variant="secondary" icon={Send} onClick={runTest} loading={testing} disabled={!email?.configured}>
-                  آزمایش دوباره
+                <Button variant="secondary" icon={Send} onClick={runTest} loading={testing} disabled={emailBusy || !email?.active}>
+                  آزمایش اتصال
                 </Button>
-                {email?.configured && (
-                  <Button variant="secondary" icon={Trash2} onClick={() => setConfirmOff(true)}>
+                {email?.host && (
+                  <Button variant="secondary" icon={Trash2} disabled={emailBusy} onClick={() => setConfirmOff(true)}>
                     قطع اتصال
                   </Button>
                 )}
@@ -276,18 +312,25 @@ function EmailCard() {
             {email?.lastTestAtISO && <span className="text-[12px] text-ink-3">آخرین آزمایش: {faDate(email.lastTestAtISO)}</span>}
           </div>
           <p className="text-[12px] text-ink-3 leading-relaxed">
-            رمز عبور فقط به‌صورت رمزنگاری‌شده ذخیره می‌شود و هیچ‌گاه به مرورگر برنمی‌گردد. هویدا تنها وقتی از این حساب ایمیل می‌فرستد که شما
-            دکمهٔ «ارسال با ایمیل سازمان» را بزنید.
+            رمز عبور رمزنگاری می‌شود و به مرورگر برنمی‌گردد. ارسال دستی و یادآوری‌های زمان‌بندی‌شده از فرستندهٔ مجاز همین فضای کاری استفاده می‌کنند.
           </p>
         </div>
       )}
       <ConfirmDialog
         open={confirmOff}
         title="قطع اتصال ایمیل سازمان"
-        description="پس از این، ارسال ایمیل از داخل هویدا ممکن نیست تا دوباره وصل کنید. لاگ ایمیل‌های ارسال‌شده باقی می‌ماند."
+        description="ارسال با صندوق سازمان و مجوز صندوق مشترک هر دو قطع می‌شوند. یادآوری‌های هنوز ارسال‌نشده متوقف می‌شوند. سابقهٔ ایمیل‌ها باقی می‌ماند."
         confirmLabel="قطع اتصال"
         onConfirm={disconnect}
         onClose={() => setConfirmOff(false)}
+      />
+      <ConfirmDialog
+        open={confirmShared}
+        title="استفاده از صندوق مشترک هویدا"
+        description="وقتی صندوق سازمان وصل نیست، ایمیل‌های این فضای کاری از صندوق مشترک سامانه ارسال می‌شوند؛ این شامل یادآوری‌های از قبل زمان‌بندی‌شده هم می‌شود."
+        confirmLabel="اجازهٔ استفاده"
+        onConfirm={() => setShared(true)}
+        onClose={() => setConfirmShared(false)}
       />
     </Card>
   );
@@ -692,6 +735,7 @@ function SmsCard() {
   const [provider, setProvider] = useState<SmsProvider>('kavenegar');
   const [sender, setSender] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [username, setUsername] = useState('');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -705,10 +749,11 @@ function SmsCard() {
   const save = async () => {
     setSaving(true);
     try {
-      const res = await api.integrations.saveSms({ provider, sender, apiKey: apiKey || undefined });
+      const res = await api.integrations.saveSms({ provider, sender, apiKey: apiKey || undefined, ...(provider === 'melipayamak' && username ? { username } : {}) });
       setSms(res.sms);
       setApiKey('');
-      toast('پیامک سازمان متصل و تأیید شد.');
+      setUsername('');
+      toast('اتصال پنل پیامک تأیید شد؛ پیامکی ارسال نشد.');
     } catch (err: any) {
       toast(err?.message || 'اتصال پیامک ممکن نشد.', 'error');
     } finally {
@@ -720,7 +765,7 @@ function SmsCard() {
     setTesting(true);
     try {
       const res = await api.integrations.testSms();
-      toast(res.ok ? 'سرویس پیامک پاسخ داد؛ اتصال سالم است.' : `سرویس پیامک پاسخ نداد: ${res.error}`, res.ok ? 'success' : 'error');
+      toast(res.ok ? 'سرویس پیامک پاسخ داد؛ تحویل پیامک آزمایش نشد.' : `سرویس پیامک پاسخ نداد: ${res.error}`, res.ok ? 'success' : 'error');
       status.reload();
     } catch (err: any) {
       toast(err?.message || 'آزمایش اتصال ممکن نشد.', 'error');
@@ -733,7 +778,9 @@ function SmsCard() {
     try {
       const res = await api.integrations.disconnectSms();
       setSms(res.sms);
-      toast('اتصال پیامک برداشته شد؛ دیگر پیامکی فرستاده نمی‌شود.', 'info');
+      setApiKey('');
+      setUsername('');
+      toast(res.sms.active ? 'اتصال اختصاصی قطع شد؛ فرستندهٔ پشتیبان همچنان فعال است.' : 'اتصال پیامک قطع شد.', 'info');
     } catch (err: any) {
       toast(err?.message || 'قطع اتصال ممکن نشد.', 'error');
     } finally {
@@ -742,12 +789,15 @@ function SmsCard() {
   };
 
   const configured = Boolean(sms?.configured);
+  const sameProvider = sms?.provider === provider;
+  const hasSavedKey = Boolean(sameProvider && sms?.hasApiKey);
+  const hasSavedUsername = Boolean(sameProvider && sms?.hasUsername);
   return (
     <Card>
       <CardHeader
         icon={Send}
         title="پیامک سازمان"
-        subtitle="کاوه‌نگار یا sms.ir — با حساب و خط خودتان"
+        subtitle="ملی‌پیامک، کاوه‌نگار یا sms.ir، با حساب و خط خودتان"
         action={
           configured ? (
             <Chip tone="brand" icon={CheckCircle2}>متصل</Chip>
@@ -768,20 +818,17 @@ function SmsCard() {
       {!configured && !sms?.active && (
         <Callout tone="info" className="mb-4">
           در ایران بخش زیادی از کارجوها ایمیل را نمی‌بینند. با اتصال پیامک، دعوت مصاحبه و یادآوری جلسه را هم می‌توانید
-          پیامک کنید. کلید API را از پنل کاوه‌نگار یا sms.ir بردارید؛ اعتبار و خط، مالِ خودتان می‌ماند.
+          پیامک کنید. کلید API را از پنل سرویس انتخابی بردارید؛ اعتبار و خط، مالِ خودتان می‌ماند.
         </Callout>
       )}
       <div className="space-y-3">
         <Select
           label="سرویس پیامک"
           value={provider}
-          onChange={(e) => setProvider(e.target.value as SmsProvider)}
-          options={[
-            { value: 'kavenegar', label: 'کاوه‌نگار (Kavenegar)' },
-            { value: 'smsir', label: 'sms.ir' },
-          ]}
+          onChange={(e) => { setProvider(e.target.value as SmsProvider); setApiKey(''); setUsername(''); }}
+          options={Object.entries(SMS_PROVIDER_LABEL).map(([value, label]) => ({ value, label }))}
           disabled={!can || saving}
-          hint={sms?.provider ? `اتصال فعلی: ${sms.provider === 'smsir' ? 'sms.ir' : 'کاوه‌نگار'}` : undefined}
+          hint={sms?.provider ? `اتصال فعلی: ${SMS_PROVIDER_LABEL[sms.provider]}` : undefined}
         />
         <TextInput
           label="شمارهٔ خط فرستنده"
@@ -792,20 +839,31 @@ function SmsCard() {
           hint="همان خطی که در پنل سرویس پیامک برای شما ثبت شده است."
           disabled={!can || saving}
         />
+        {provider === 'melipayamak' && (
+          <TextInput
+            label={hasSavedUsername ? 'نام کاربری ملی‌پیامک (برای تغییر وارد کنید)' : 'نام کاربری پنل ملی‌پیامک'}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            latin
+            placeholder={hasSavedUsername ? 'نام کاربری ذخیره شده است' : 'نام کاربری پنل'}
+            disabled={!can || saving}
+            hint="نام کاربری حساب پیامکی سازمان؛ رمز ورود پنل را وارد نکنید."
+          />
+        )}
         <TextInput
-          label={sms?.hasApiKey ? 'کلید API (برای تغییر وارد کنید)' : 'کلید API'}
+          label={hasSavedKey ? 'کلید API (برای تغییر وارد کنید)' : 'کلید API'}
           type="password"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           latin
-          placeholder={sms?.hasApiKey ? 'کلید ذخیره شده است' : 'کلید API'}
+          placeholder={hasSavedKey ? 'کلید ذخیره شده است' : 'کلید API'}
           disabled={!can || saving}
-          hint="رمزنگاری‌شده ذخیره می‌شود و هرگز به مرورگر برنمی‌گردد."
+          hint={provider === 'melipayamak' ? 'کلید اختصاصی API را از تنظیمات پنل بردارید. کلید رمزنگاری می‌شود و به مرورگر برنمی‌گردد.' : 'رمزنگاری‌شده ذخیره می‌شود و هرگز به مرورگر برنمی‌گردد.'}
         />
         {!can && <p className="text-[12px] text-ink-3">فقط مدیر فضای کاری می‌تواند پیامک را وصل کند.</p>}
         {sms?.lastError && <p className="text-[12px] text-low-ink leading-relaxed">{sms.lastError}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button icon={Save} onClick={() => void save()} loading={saving} disabled={!can || saving || !sender || (!apiKey && !sms?.hasApiKey)}>
+          <Button icon={Save} onClick={() => void save()} loading={saving} disabled={!can || saving || !sender || (!apiKey && !hasSavedKey) || (provider === 'melipayamak' && ((!username && !hasSavedUsername) || (Boolean(username) && !apiKey)))}>
             ذخیره و آزمایش
           </Button>
           {configured && (
@@ -830,7 +888,7 @@ function SmsCard() {
         onClose={() => setConfirmOff(false)}
         onConfirm={() => void disconnect()}
         title="قطع اتصال پیامک؟"
-        description="پس از قطع، هیچ پیامکی از این فضای کاری فرستاده نمی‌شود؛ تاریخچهٔ ارسال‌ها می‌ماند."
+        description="اتصال اختصاصی حذف می‌شود. در صورت فعال بودن خط پشتیبان، ارسال از آن خط ممکن است؛ تاریخچهٔ ارسال‌ها می‌ماند."
         confirmLabel="قطع اتصال"
       />
     </Card>
@@ -915,7 +973,7 @@ function TurnCard() {
       setTurn(res.turn);
       setSecret('');
       setCredential('');
-      toast('رلهٔ TURN ذخیره شد؛ از تماس بعدی، مرورگر نشانی‌های رله را می‌گیرد.');
+      toast('تنظیمات رلهٔ سازمان ذخیره شد. اتصال واقعی هنوز تست نشده است.');
     } catch (err: any) {
       toast(err?.message || 'ذخیرهٔ تنظیمات رله ممکن نشد.', 'error');
     } finally {
@@ -927,7 +985,7 @@ function TurnCard() {
     try {
       const res = await api.integrations.disconnectTurn();
       setTurn(res.turn);
-      toast('رله قطع شد؛ تماس‌ها دوباره مستقیم می‌شوند.', 'info');
+      toast('رلهٔ سازمان حذف شد. گزینهٔ اتصال هر اتاق را در صفحهٔ اتاق ببینید.', 'info');
     } catch (err: any) {
       toast(err?.message || 'قطع رله ممکن نشد.', 'error');
     } finally {
@@ -941,13 +999,13 @@ function TurnCard() {
         icon={Radio}
         title="رلهٔ TURN برای تماس زنده"
         subtitle="سرور خودتان، تا شبکهٔ شرکتی تماس را نبندد"
-        action={configured ? <Chip tone="brand" icon={CheckCircle2}>وصل</Chip> : <Chip tone="neutral">وصل نشده</Chip>}
+        action={configured ? <Chip tone="brand" icon={CheckCircle2}>ثبت شده</Chip> : <Chip tone="neutral">برای سازمان ثبت نشده</Chip>}
       />
       <div className="space-y-3">
         <p className="text-[12.5px] text-ink-3 leading-relaxed">
-          تماس زندهٔ هویدا مستقیم بین دو مرورگر است و تصویر و صدا از سرور ما عبور نمی‌کند. روی شبکه‌ای که اتصال مستقیم را
-          می‌بندد (NAT متقارن یا فایروال شرکتی)، به یک رله نیاز است. هویدا رلهٔ عمومی ندارد؛ رلهٔ خودتان (coturn یا سرویس
-          پولی TURN) را این‌جا وصل کنید و بگذارید مرورگر نشانی‌هایش را بگیرد.
+          مرورگر می‌تواند مستقیم یا با واسطهٔ رله وصل شود. رلهٔ سازمان را اینجا ثبت کنید. اگر رلهٔ سازمان در دسترس
+          نباشد، بسته به تنظیمات از رلهٔ پلتفرم یا فقط اتصال مستقیم استفاده می‌شود. در صفحهٔ اتاق، گزینهٔ اتصال را جدا از
+          مسیر واقعی تماس می‌بینید.
         </p>
         <TextInput
           label="نشانی رله"
@@ -1040,7 +1098,7 @@ function TurnCard() {
         onClose={() => setConfirmOff(false)}
         onConfirm={() => void disconnect()}
         title="رلهٔ TURN قطع شود؟"
-        description="اتاق‌های بعدی فقط STUN می‌گیرند؛ روی شبکهٔ شرکتی ممکن است تماس برقرار نشود، اما هیچ داده‌ای از دست نمی‌رود."
+        description="تنظیمات رلهٔ سازمان حذف می‌شود. اتاق‌های بعدی، بسته به تنظیمات، گزینهٔ رلهٔ پلتفرم یا فقط اتصال مستقیم خواهند داشت."
         confirmLabel="قطع کن"
       />
     </Card>

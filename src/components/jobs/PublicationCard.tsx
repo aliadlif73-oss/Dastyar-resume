@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ClipboardCopy, ExternalLink, Globe2, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import { Button, Callout, Card, CardHeader, Chip, ConfirmDialog, EmptyState, Modal, Select, Skeleton, TextArea, TextInput, toast } from '../ui';
 import { api } from '../../lib/api';
 import { copyText } from '../../lib/clipboard';
-import { PUBLICATION_STATUS_LABEL, type JobBoardId, type PublicationsView, type PublicationKit } from '../../types/jobboard';
+import { PUBLICATION_STATUS_LABEL, type JobBoardId, type JobPublication, type PublicationsView, type PublicationKit, type PublicationApplyMode, type PublicationDryRunReceipt, type PublicationStatus } from '../../types/jobboard';
 
 /**
  * «انتشار در جاب‌بورد» — the last step is a human's, and it is recorded.
@@ -17,8 +17,14 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
   const [loading, setLoading] = useState(true);
   const [kit, setKit] = useState<PublicationKit | null>(null);
   const [kitBusy, setKitBusy] = useState(false);
+  const [applyMode, setApplyMode] = useState<PublicationApplyMode>('board');
+  const [receipt, setReceipt] = useState<PublicationDryRunReceipt | null>(null);
+  const [rehearsing, setRehearsing] = useState(false);
+  const previewRequest = useRef(0);
   const [open, setOpen] = useState(false);
   const [board, setBoard] = useState<JobBoardId>('jobinja');
+  const [recordStatus, setRecordStatus] = useState<PublicationStatus>('submitted');
+  const [editing, setEditing] = useState<string | null>(null);
   const [url, setUrl] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -34,27 +40,75 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
   };
   useEffect(load, [jobId]);
 
+  useEffect(() => {
+    setKit(null);
+    setKitBusy(false);
+    setReceipt(null);
+    setRehearsing(false);
+    return () => { previewRequest.current++; };
+  }, [jobId, isPublic]);
+
+  const dismissKit = () => {
+    previewRequest.current++;
+    setKit(null);
+    setKitBusy(false);
+    setReceipt(null);
+    setRehearsing(false);
+  };
+
   const showKit = async (id: JobBoardId) => {
+    const request = ++previewRequest.current;
+    setKit(null);
+    setReceipt(null);
+    setRehearsing(false);
     setKitBusy(true);
     try {
-      const { kit: next } = await api.publications.kit(jobId, id);
-      setKit(next);
+      const { kit: next } = await api.publications.kit(jobId, id, applyMode);
+      if (request === previewRequest.current) setKit(next);
     } catch (err: any) {
-      toast(err?.message || 'ساخت متن آگهی ممکن نشد.', 'error');
+      if (request === previewRequest.current) toast(err?.message || 'ساخت متن آگهی ممکن نشد.', 'error');
     } finally {
-      setKitBusy(false);
+      if (request === previewRequest.current) setKitBusy(false);
     }
+  };
+
+  const rehearse = async () => {
+    if (!kit || rehearsing || kit.missing.length) return;
+    const request = previewRequest.current;
+    setRehearsing(true);
+    try {
+      const { receipt: result } = await api.publications.rehearse(jobId, {
+        board: kit.board, applyMode: kit.applyMode, draftVersion: kit.draftVersion,
+      });
+      if (request === previewRequest.current) setReceipt(result);
+    } catch (err: any) {
+      if (request === previewRequest.current) {
+        toast(err?.message || 'آزمون انتشار ممکن نشد.', 'error');
+        if (err?.status === 409) dismissKit();
+      }
+    } finally {
+      if (request === previewRequest.current) setRehearsing(false);
+    }
+  };
+
+  const openRecord = (item?: JobPublication) => {
+    setEditing(item?.id ?? null);
+    setBoard(item?.board ?? 'jobinja');
+    setRecordStatus(item?.status ?? 'submitted');
+    setUrl(item?.url ?? '');
+    setNote(item?.note ?? '');
+    setOpen(true);
   };
 
   const save = async () => {
     setSaving(true);
     try {
-      const { view: next } = await api.publications.record(jobId, { board, url: url || undefined, note: note || undefined });
-      setView(next);
+      const { view: next } = editing
+        ? await api.publications.update(editing, { status: recordStatus, url, note })
+        : await api.publications.record(jobId, { board, status: recordStatus, url, note });
+      if (next) setView(next);
       setOpen(false);
-      setUrl('');
-      setNote('');
-      toast('ثبت شد. هر وقت خواستید وضعیتش را عوض کنید.');
+      toast('وضعیت دستی آگهی ثبت شد.');
     } catch (err: any) {
       toast(err?.message || 'ثبت انتشار ممکن نشد.', 'error');
     } finally {
@@ -79,24 +133,32 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
         title="انتشار در جاب‌بورد"
         subtitle="متن آماده + ثبت این‌که کجا منتشر شد"
         action={
-          <Button size="sm" icon={Plus} onClick={() => setOpen(true)}>
+          <Button size="sm" icon={Plus} onClick={() => openRecord()}>
             ثبت انتشار
           </Button>
         }
       />
       <div className="flex flex-col gap-4">
         <Callout tone="info" icon={TriangleAlert} title="انتشار خودکار نداریم — و پنهانش نمی‌کنیم">
-          جابینجا، جاب‌ویژن، ای‌استخدام، کوئرا و ایران‌تلنت رابط نوشتن عمومی ندارند؛ انتشار در آن‌ها با قرارداد و
-          حساب کارفرمای خودتان است. هویدا متن آماده می‌دهد و ثبت می‌کند کجا منتشر شد؛ هیچ دکمه‌ای این‌جا پیامی
-          برای جاب‌بورد نمی‌فرستد.
+          متن آگهی را آماده کنید، مسیر دریافت درخواست را انتخاب کنید و پیش‌نمایش را ببینید.
+          اجرای آزمایشی به جاب‌بورد وصل نیست و هیچ آگهی‌ای منتشر نمی‌کند.
         </Callout>
 
-        {!isPublic && (
+        <Select
+          label="کارجو کجا درخواست بدهد؟"
+          value={applyMode}
+          onChange={(e) => { dismissKit(); setApplyMode(e.target.value as PublicationApplyMode); }}
+          options={[
+            { value: 'board', label: 'در پنل خود جاب‌بورد' },
+            { value: 'hovida', label: 'در صفحهٔ استخدام هویدا' },
+          ]}
+        />
+        {applyMode === 'hovida' && !isPublic && (
           <p className="text-[12.5px] text-ink-3 leading-relaxed">
-            این آگهی هنوز در صفحهٔ استخدام شما منتشر نشده است؛ متن بدون لینک درخواست آماده می‌شود. از بالای همین صفحه
-            «انتشار در پورتال» را روشن کنید تا لینک در متن بیاید.
+            اول «انتشار در پورتال» را روشن کنید تا لینک درخواست هویدا آماده شود.
           </p>
         )}
+        {kitBusy && <p role="status" className="text-[12px] text-ink-3">پیش‌نمایش در حال آماده‌شدن است…</p>}
 
         {loading && <Skeleton className="h-24" />}
 
@@ -144,11 +206,9 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
                       </a>
                     )}
                     <div className="mr-auto flex items-center gap-1">
-                      {item.status !== 'live' && item.status !== 'removed' && (
-                        <Button size="sm" variant="ghost" onClick={() => void setStatus(item.id, 'live')}>
-                          منتشر شد
-                        </Button>
-                      )}
+                      <Button size="sm" variant="ghost" onClick={() => openRecord(item)}>
+                        تغییر وضعیت
+                      </Button>
                       {item.status === 'live' && (
                         <Button size="sm" variant="ghost" onClick={() => void setStatus(item.id, 'removed')}>
                           برداشته شد
@@ -185,15 +245,15 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title="کجا منتشر شد؟"
-        description="این ثبت برای تیم شماست؛ چیزی برای جاب‌بورد فرستاده نمی‌شود."
+        title={editing ? 'تغییر وضعیت آگهی' : 'ثبت وضعیت آگهی'}
+        description="این ثبت دستی برای تیم شماست؛ چیزی برای جاب‌بورد فرستاده نمی‌شود."
         size="sm"
         footer={
           <>
             <Button variant="ghost" onClick={() => setOpen(false)}>
               بستن
             </Button>
-            <Button loading={saving} onClick={() => void save()}>
+            <Button loading={saving} disabled={recordStatus === 'live' && !url.trim()} onClick={() => void save()}>
               ثبت
             </Button>
           </>
@@ -203,27 +263,35 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
           <Select
             label="جاب‌بورد"
             value={board}
+            disabled={Boolean(editing)}
             onChange={(e) => setBoard(e.target.value as JobBoardId)}
             options={(view?.boards || []).map((b) => ({ value: b.id, label: b.label }))}
           />
-          <TextInput label="لینک آگهی (اختیاری)" value={url} onChange={(e) => setUrl(e.target.value)} latin placeholder="https://jobinja.ir/…" />
+          <Select
+            label="وضعیت"
+            value={recordStatus}
+            onChange={(e) => setRecordStatus(e.target.value as PublicationStatus)}
+            options={Object.entries(PUBLICATION_STATUS_LABEL).map(([value, label]) => ({ value, label }))}
+          />
+          <TextInput label={recordStatus === 'live' ? 'لینک آگهی منتشرشده (الزامی)' : 'لینک آگهی (اختیاری)'} value={url} onChange={(e) => setUrl(e.target.value)} latin placeholder="https://jobinja.ir/…" />
           <TextArea label="یادداشت (اختیاری)" value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="مثلاً: بستهٔ ۳۰ روزه، تا پایان ماه." />
         </div>
       </Modal>
 
       <Modal
         open={Boolean(kit)}
-        onClose={() => setKit(null)}
+        onClose={dismissKit}
         title={kit ? `متن آگهی برای ${kit.boardLabel}` : 'متن آگهی'}
         description={kit?.requires}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setKit(null)}>
+            <Button variant="ghost" onClick={dismissKit}>
               بستن
             </Button>
             <Button
               icon={ClipboardCopy}
-              loading={kitBusy}
+              variant="secondary"
+              disabled={Boolean(kit?.missing.includes('شرح شغل') || (kit?.applyMode === 'hovida' && !kit?.portalUrl))}
               onClick={() => {
                 if (!kit) return;
                 void copyText(kit.text).then((ok) => toast(ok ? 'متن کپی شد؛ در فرم جاب‌بورد بچسبانید.' : 'کپی ممکن نشد؛ متن را انتخاب و کپی کنید.', ok ? 'success' : 'error'));
@@ -231,11 +299,17 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
             >
               کپی متن
             </Button>
+            <Button loading={rehearsing} disabled={Boolean(!kit || kit.missing.length || receipt)} onClick={() => void rehearse()}>
+              تأیید برای اجرای آزمایشی
+            </Button>
           </>
         }
       >
         {kit && (
           <div className="flex flex-col gap-3">
+            <p className="text-[12px] text-ink-3">
+              {kit.organizationName} · {kit.title} · {kit.boardLabel} · {kit.applyMode === 'board' ? 'دریافت در جاب‌بورد' : 'دریافت در هویدا'}
+            </p>
             <pre dir="rtl" className="text-[12.5px] leading-[1.9] whitespace-pre-wrap bg-canvas border border-line-2 rounded-[10px] p-3 max-h-[320px] overflow-auto">
               {kit.text}
             </pre>
@@ -244,9 +318,15 @@ export function PublicationCard({ jobId, isPublic }: { jobId: string; isPublic: 
                 این‌ها را جاب‌بورد می‌پرسد و ما از خودمان نمی‌سازیم: {kit.missing.join('، ')}.
               </p>
             )}
+            {receipt && (
+              <div role="status" className="text-[12px] text-ink-3">
+                آزمون ثبت شد: «در انتظار بررسی» در پنل آزمایشی. هیچ آگهی واقعی منتشر نشد.
+                <span dir="ltr" className="block font-mono">{receipt.receiptId.slice(0, 17)}</span>
+              </div>
+            )}
             {kit.portalUrl && (
               <p className="text-[11.5px] text-ink-4">
-                لینک درخواست در متن، همان صفحهٔ استخدام خودتان است — درخواست‌ها در جاب‌بورد گم نمی‌شوند.
+                لینک درخواست به صفحهٔ استخدام شما در هویدا می‌رود.
               </p>
             )}
           </div>

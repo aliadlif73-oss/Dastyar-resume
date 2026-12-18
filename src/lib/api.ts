@@ -11,6 +11,7 @@ import type {
   JobUnderstanding,
   MessageKind,
   PagedResult,
+  ResumeExportBoard,
   ResumeListItem,
   ResumePage,
   ResumeQuery,
@@ -68,10 +69,10 @@ import type { CareerApplicationInput, CareerApplicationResult, CareerSettings, P
 import type { CandidateComment, InterviewFeedback, PipelineBoard, PipelineStage, ScorecardSummary } from '../types/pipeline';
 import type { JobOffer, OfferApprovalConfig, OfferDecisionInput, OfferStatus, OfferTerms, PublicOffer } from '../types/offers';
 import type { HrisPushResult, HrisRoster } from '../types/hris';
-import type { InterviewRoom, PublicRoom, RoomPoll, SignalKind } from '../types/room';
+import type { InterviewRoom, PublicRoom, RoomIceConfig, RoomPoll, SignalKind } from '../types/room';
 import type { InboxView } from '../types/inbox';
 import type { TurnStatusPublic } from '../types/room';
-import type { JobBoardId, JobPublication, PublicationsView, PublicationKit } from '../types/jobboard';
+import type { JobBoardId, JobPublication, PublicationsView, PublicationKit, PublicationApplyMode, PublicationDryRunReceipt } from '../types/jobboard';
 import type { PublicSchedulingLink, SchedulingLink } from '../types/scheduling';
 import type {
   AutomationOverview,
@@ -125,6 +126,7 @@ import type {
   CalendarStatusPublic,
   EmailSettingsPublic,
   SentSms,
+  SmsSettingsInput,
   SmsSettingsPublic,
   ChatStatusPublic,
   IntegrationsStatus,
@@ -486,6 +488,8 @@ export const api = {
     remove: (id: string) => del<{ ok: boolean }>(`/api/jobs/${id}`),
     analysis: (id: string, state: 'start' | 'cancel', opts?: RequestOptions) =>
       post<{ job: Job }>(`/api/jobs/${id}/analysis`, { state }, opts),
+    importResumeExport: (id: string, b: { board: ResumeExportBoard; requestId: string; fileName: string; fileBase64: string }) =>
+      post<{ id: string; replayed: boolean }>(`/api/jobs/${encodeURIComponent(id)}/resume-export`, b, { timeoutMs: 120_000 }),
     evaluate: (id: string, b: EvaluatePayload, opts?: RequestOptions) =>
       post<{ record: ResumeListItem; stats: JobStats }>(`/api/jobs/${id}/evaluate`, b, {
         // Base64 uploads of large scans need more time on slow connections; the
@@ -498,11 +502,11 @@ export const api = {
   },
   careers: {
     /** Public: the workspace's published openings (no session needed). */
-    page: (slug: string) => get<PublicCareersPage>(`/api/careers/${encodeURIComponent(slug)}`),
-    job: (slug: string, jobId: string) =>
-      get<{ job: PublicJobDetail; org: { name: string; about: string } }>(`/api/careers/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}`),
+    page: (slug: string, signal?: AbortSignal) => get<PublicCareersPage>(`/api/careers/${encodeURIComponent(slug)}`, { anonymous: true, signal }),
+    job: (slug: string, jobId: string, signal?: AbortSignal) =>
+      get<{ job: PublicJobDetail; org: { name: string; about: string } }>(`/api/careers/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}`, { anonymous: true, signal }),
     apply: (slug: string, jobId: string, b: CareerApplicationInput) =>
-      post<CareerApplicationResult>(`/api/careers/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}/apply`, b, { timeoutMs: 120_000 }),
+      post<CareerApplicationResult>(`/api/careers/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}/apply`, b, { timeoutMs: 120_000, anonymous: true }),
     settings: () => get<{ careers: CareerSettings }>('/api/careers/settings'),
     saveSettings: (b: { slug: string; about: string; languages?: PortalLang[]; defaultLang?: PortalLang }) =>
       put<{ careers: CareerSettings }>('/api/careers/settings', b),
@@ -635,17 +639,18 @@ export const api = {
       replyTo?: string | null;
     }) => put<{ email: EmailSettingsPublic }>('/api/integrations/email', b, { timeoutMs: 60_000 }),
     disconnectEmail: () => del<{ email: EmailSettingsPublic }>('/api/integrations/email'),
+    setSharedEmailFallback: (enabled: boolean) => put<{ email: EmailSettingsPublic }>('/api/integrations/email/fallback', { enabled }),
     /** «رلهٔ TURN» — the customer's own relay server for live calls. */
     saveTurn: (body: { urls: string; username?: string; credential?: string; secret?: string; ttlMin?: number }) =>
       put<{ turn: TurnStatusPublic }>('/api/integrations/turn', body),
     disconnectTurn: () => del<{ turn: TurnStatusPublic }>('/api/integrations/turn'),
-    testEmail: () => post<{ ok: boolean; error: string | null }>('/api/integrations/email/test', {}, { timeoutMs: 60_000 }),
+    testEmail: () => post<{ ok: boolean; error: string | null; scope: 'connection'; source: NonNullable<EmailSettingsPublic['source']>; fromAddress: string }>('/api/integrations/email/test', {}, { timeoutMs: 60_000 }),
     sendEmail: (b: { resumeId?: string | null; to?: string; subject: string; body: string }) =>
       post<{ email: SentEmail; record: ResumeListItem | null }>('/api/integrations/email/send', b, { timeoutMs: 60_000 }),
     emails: (resumeId?: string) => get<{ items: SentEmail[] }>(`/api/integrations/emails${resumeId ? `?resumeId=${encodeURIComponent(resumeId)}` : ''}`),
     calendarConnectUrl: () => get<{ url: string; redirectUri: string }>('/api/integrations/calendar/connect-url'),
     disconnectCalendar: () => del<{ calendar: CalendarStatusPublic }>('/api/integrations/calendar'),
-    saveSms: (b: { provider: 'kavenegar' | 'smsir'; apiKey?: string; sender: string }) =>
+    saveSms: (b: SmsSettingsInput) =>
       put<{ sms: SmsSettingsPublic }>('/api/integrations/sms', b, { timeoutMs: 45_000 }),
     disconnectSms: () => del<{ sms: SmsSettingsPublic }>('/api/integrations/sms'),
     testSms: () => post<{ ok: boolean; error: string | null }>('/api/integrations/sms/test', {}, { timeoutMs: 45_000 }),
@@ -731,7 +736,7 @@ export const api = {
       post<{ brief: SourcingBrief }>('/api/sourcing/brief', b, { timeoutMs: 90_000 }),
     list: () => get<{ items: Array<SourcingSearch & { resultCount: number }> }>('/api/sourcing/searches'),
     get: (id: string) => get<{ search: SourcingSearch }>(`/api/sourcing/searches/${encodeURIComponent(id)}`),
-    run: (b: { departmentId: string; jobId?: string | null; prompt: string; roleTitle?: string; openToWorkOnly: boolean; limit?: number; brief?: SourcingBrief }) =>
+    run: (b: { departmentId: string; jobId?: string | null; prompt: string; roleTitle?: string; openToWorkOnly: boolean; limit?: number; brief?: SourcingBrief; apifyPilotCapUsd?: number }) =>
       post<{ search: SourcingSearch }>('/api/sourcing/searches', b, { timeoutMs: 120_000 }),
     remove: (id: string) => del<{ ok: boolean }>(`/api/sourcing/searches/${encodeURIComponent(id)}`),
     /** Reads an uploaded CSV without saving anything (columns + a few names). */
@@ -1011,8 +1016,10 @@ export const api = {
   /** «انتشار در جاب‌بورد» — the paste-ready ad and the record of where it went. */
   publications: {
     list: (jobId: string) => get<PublicationsView>(`/api/jobs/${encodeURIComponent(jobId)}/publications`),
-    kit: (jobId: string, board: JobBoardId) =>
-      get<{ kit: PublicationKit }>(`/api/jobs/${encodeURIComponent(jobId)}/publication-kit?board=${encodeURIComponent(board)}`),
+    kit: (jobId: string, board: JobBoardId, applyMode: PublicationApplyMode = 'hovida') =>
+      get<{ kit: PublicationKit }>(`/api/jobs/${encodeURIComponent(jobId)}/publication-kit?board=${encodeURIComponent(board)}&applyMode=${encodeURIComponent(applyMode)}`),
+    rehearse: (jobId: string, body: Pick<PublicationKit, 'board' | 'applyMode' | 'draftVersion'>) =>
+      post<{ receipt: PublicationDryRunReceipt }>(`/api/jobs/${encodeURIComponent(jobId)}/publication-rehearsal`, body),
     record: (jobId: string, body: { board: JobBoardId; url?: string; note?: string; status?: string }) =>
       post<{ item: JobPublication; view: PublicationsView }>(`/api/jobs/${encodeURIComponent(jobId)}/publications`, body),
     update: (id: string, body: { status?: string; url?: string; note?: string }) =>
@@ -1035,7 +1042,7 @@ export const api = {
     byToken: (token: string) =>
       get<{
         room: InterviewRoom | null;
-        ice?: { servers: PublicRoom['iceServers']; relayConfigured: boolean; note: string };
+        ice?: RoomIceConfig;
       }>(`/api/rooms/by-token/${encodeURIComponent(token)}`),
     close: (id: string) => post<{ room: InterviewRoom }>(`/api/rooms/${encodeURIComponent(id)}/close`, {}),
     hostSignals: (id: string, since: number) => get<RoomPoll>(`/api/rooms/${encodeURIComponent(id)}/signals?since=${since}`),

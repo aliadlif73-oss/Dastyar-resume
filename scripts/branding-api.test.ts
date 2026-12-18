@@ -16,6 +16,7 @@
  *
  * Run with: npm run build && npx tsx scripts/branding-api.test.ts
  */
+import { localTestPort } from './local-test-port';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -27,7 +28,7 @@ function assert(cond: boolean, label: string, extra = '') {
   if (!cond) failures++;
 }
 
-const PORT = 4170 + Math.floor(Math.random() * 60);
+const PORT = await localTestPort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hovida-branding-'));
 const dist = path.resolve('dist/server.cjs');

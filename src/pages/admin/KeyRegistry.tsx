@@ -56,7 +56,7 @@ function slugOf(text: string) {
   return text.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'section';
 }
 
-/** «صندوق ایمیل مشترک سامانه» — one mailbox for workspaces that have none. */
+/** «صندوق ایمیل مشترک سامانه» — one optional mailbox for workspaces that opt in. */
 export function SharedEmailCard({ data, setData }: { data: ConnectionsPayload; setData: (d: ConnectionsPayload) => void }) {
   const e: SharedEmailPublic = data.email;
   const [preset, setPreset] = useState('custom');
@@ -132,7 +132,7 @@ export function SharedEmailCard({ data, setData }: { data: ConnectionsPayload; s
     try {
       setData(await adminApi.removeSharedEmail());
       setConfirmOff(false);
-      toast('صندوق مشترک پاک شد؛ فضاهای کاری بدون صندوق اختصاصی دیگر ایمیل نمی‌فرستند.', 'success');
+      toast('تنظیم ذخیره‌شده پاک شد؛ وضعیت فعلی فرستنده در همین کارت نشان داده می‌شود.', 'success');
     } catch (err: any) {
       toast(err?.message || 'پاک نشد.', 'error');
     }
@@ -144,14 +144,14 @@ export function SharedEmailCard({ data, setData }: { data: ConnectionsPayload; s
       <CardHeader
         icon={Mail}
         title="صندوق ایمیل مشترک سامانه"
-        subtitle="اختیاری ولی پرکاربرد: فضای کاری‌ای که صندوق خودش را وصل نکرده، با همین حساب ایمیل می‌فرستد. صندوق اختصاصی هر فضای کاری همیشه اولویت دارد."
+        subtitle="اختیاری: فقط فضای کاری‌ای که اجازه داده و صندوق اختصاصی ندارد، از این حساب ایمیل می‌فرستد."
         action={<StatusChip value={e.configured ? 'active' : 'none'} />}
       />
       <div className="space-y-4">
         {!e.configured && (
           <Callout tone="info" icon={ShieldCheck}>
             اگر اینجا خالی بماند، تا وقتی مالک هر فضای کاری صندوق خودش را در «تنظیمات ← اتصال‌ها» وصل نکند، دکمهٔ ارسال ایمیل
-            با پیام روشن غیرفعال می‌ماند. پر کردن این بخش یعنی هویدا از روز اول می‌تواند ایمیل بفرستد.
+            غیرفعال می‌ماند. با تکمیل این بخش، مدیر هر فضای کاری می‌تواند استفاده از صندوق مشترک را جداگانه فعال کند.
           </Callout>
         )}
         {e.fromEnv && (
@@ -212,8 +212,7 @@ export function SharedEmailCard({ data, setData }: { data: ConnectionsPayload; s
           )}
         </div>
         <p className="text-[11.5px] text-ink-4">
-          صندوق مشترک فقط جایگزین است: هر فضای کاری که صندوق خودش را وصل کند، همیشه از حساب خودش می‌فرستد و در تنظیماتش همین
-          را می‌بیند.
+          صندوق اختصاصی هر فضای کاری در اولویت است. آزمون اتصال صندوق مشترک، تحویل ایمیل به گیرنده را تأیید نمی‌کند.
         </p>
       </div>
       <ConfirmDialog
@@ -221,7 +220,7 @@ export function SharedEmailCard({ data, setData }: { data: ConnectionsPayload; s
         onClose={() => setConfirmOff(false)}
         onConfirm={remove}
         title="حذف صندوق ایمیل مشترک"
-        description="فضاهای کاری بدون صندوق اختصاصی دیگر نمی‌توانند ایمیل بفرستند تا صندوق خودشان را وصل کنند. ایمیل‌های ارسال‌شده پاک نمی‌شوند."
+        description="تنظیم ذخیره‌شده پاک می‌شود. اگر فرستنده‌ای در تنظیمات سرور تعریف شده باشد، همچنان فقط برای فضاهای کاریِ موافق در دسترس می‌ماند. سابقهٔ ایمیل‌ها پاک نمی‌شود."
         confirmLabel="حذف کن"
         tone="danger"
       />

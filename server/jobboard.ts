@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /**
  * «انتشار در جاب‌بورد» — the copy, the record, and the honest limits.
  *
@@ -23,6 +24,8 @@ import {
   type JobBoardId,
   type JobPublication,
   type PublicationKit,
+  type PublicationApplyMode,
+  type PublicationDryRunReceipt,
   type PublicationsView,
   type PublicationStatus,
 } from '../src/types/jobboard';
@@ -31,7 +34,7 @@ import { EMPLOYMENT_LABELS } from '../src/lib/match';
 import type { OrgPublic } from '../src/types/app';
 
 const BOARD_IDS = new Set(JOB_BOARDS.map((b) => b.id));
-const STATUSES: PublicationStatus[] = ['submitted', 'live', 'expired', 'removed'];
+const STATUSES: PublicationStatus[] = ['submitted', 'changes_requested', 'live', 'expired', 'removed'];
 
 export function boardIdOf(value: unknown): JobBoardId | null {
   const id = String(value || '').trim() as JobBoardId;
@@ -43,7 +46,7 @@ function viewOf(row: db.PublicationRow): JobPublication {
     id: row.id,
     jobId: row.jobId,
     board: (boardIdOf(row.board) || 'other') as JobBoardId,
-    status: (STATUSES.includes(row.status as PublicationStatus) ? row.status : 'submitted') as PublicationStatus,
+    status: (row.status === 'live' && !row.url ? 'submitted' : STATUSES.includes(row.status as PublicationStatus) ? row.status : 'submitted') as PublicationStatus,
     url: row.url,
     note: row.note,
     postedAtISO: row.postedAtISO,
@@ -81,43 +84,40 @@ export function publicationsView(org: OrgPublic, job: Job, origin: string): Publ
  * The ad as a person would paste it. Facts only — every line comes from the
  * opening itself, and a line we do not have is left out rather than invented.
  */
-export function kitFor(org: OrgPublic, job: Job, board: JobBoardId, origin: string): PublicationKit {
+export function kitFor(
+  org: OrgPublic, job: Job, board: JobBoardId, origin: string, applyMode: PublicationApplyMode = 'hovida'
+): PublicationKit {
   const meta = JOB_BOARDS.find((b) => b.id === board) || JOB_BOARDS[JOB_BOARDS.length - 1];
-  const portalUrl = portalUrlFor(org, job, origin);
-  const applyLine = portalUrl
-    ? `برای دیدن جزئیات و ارسال درخواست: ${portalUrl}`
-    : 'این آگهی هنوز در صفحهٔ استخدام ما منتشر نشده است؛ اول از «فرصت شغلی» آن را منتشر کنید تا لینک درخواست داشته باشید.';
-
+  const portalUrl = applyMode === 'hovida' && job.status === 'open' ? portalUrlFor(org, job, origin) : null;
+  const description = String(job.extraNotes || '').trim();
   const lines = [
     `${job.roleTitle} — ${org.name}`,
-    '',
     job.departmentName ? `دپارتمان: ${job.departmentName}` : '',
     job.location ? `محل کار: ${job.location}` : '',
     job.employmentType ? `نوع همکاری: ${EMPLOYMENT_LABELS[job.employmentType] || job.employmentType}` : '',
     job.applyByJalali ? `مهلت درخواست: ${job.applyByJalali}` : '',
-    '',
-    (job.extraNotes || job.understanding?.plainExplanation || '').trim(),
-    '',
-    applyLine,
-  ].filter((line, i, all) => line !== '' || all[i - 1] !== '');
+    description,
+    portalUrl ? `برای دیدن جزئیات و ارسال درخواست: ${portalUrl}` : '',
+  ].filter(Boolean);
 
-  // Ask the board for what we actually do not have, instead of guessing it.
   const missing: string[] = [];
-  if (!job.location) missing.push('محل کار');
+  if (!job.location?.trim()) missing.push('محل کار');
   if (!job.employmentType) missing.push('نوع همکاری (تمام‌وقت/پاره‌وقت/دورکاری)');
-  if (!job.extraNotes) missing.push('شرح شغل');
-  if (!portalUrl) missing.push('لینک درخواست (آگهی عمومی نشده)');
+  if (!description) missing.push('شرح شغل');
+  if (applyMode === 'hovida' && !portalUrl) missing.push('لینک درخواست (آگهی عمومی نشده)');
 
-  return {
+  const payload: Omit<PublicationKit, 'draftVersion'> = {
     board: meta.id,
     boardLabel: meta.label,
     title: job.roleTitle,
-    text: lines.join('\n').trim(),
+    organizationName: org.name,
+    applyMode,
+    text: lines.join('\n'),
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'JobPosting',
       title: job.titleEn || job.roleTitle,
-      description: (job.descriptionEn || job.extraNotes || job.understanding?.plainExplanation || '').slice(0, 5000),
+      description: (job.descriptionEn?.trim() || description).slice(0, 5000),
       datePosted: job.publishedAtISO || job.createdAtISO,
       hiringOrganization: { '@type': 'Organization', name: org.name },
       jobLocation: {
@@ -131,6 +131,46 @@ export function kitFor(org: OrgPublic, job: Job, board: JobBoardId, origin: stri
     requires: meta.requires,
     missing,
   };
+  const draftVersion = createHash('sha256')
+    .update(JSON.stringify([org.id, job.id, job.status, payload])).digest('hex');
+  return { ...payload, draftVersion };
+}
+
+/** A local deterministic receipt only. No HTTP, real record, or board session. */
+export function dryRunPublication(kit: PublicationKit, confirmedVersion: unknown): PublicationDryRunReceipt {
+  if (confirmedVersion !== kit.draftVersion) {
+    throw Object.assign(new Error('پیش‌نمایش تغییر کرده است. نسخهٔ تازه را دوباره بررسی کنید.'), { status: 409, code: 'STALE_PUBLICATION_DRAFT' });
+  }
+  if (kit.missing.length) {
+    throw Object.assign(new Error('قبل از اجرای آزمایشی، موارد ناقص آگهی را کامل کنید.'), { status: 400, code: 'INCOMPLETE_PUBLICATION_DRAFT' });
+  }
+  return {
+    mode: 'simulation',
+    receiptId: `demo-${kit.draftVersion}`,
+    draftVersion: kit.draftVersion,
+    board: kit.board,
+    applyMode: kit.applyMode,
+    status: 'pending_review',
+    published: false,
+  };
+}
+
+function checkPublicationUrl(board: JobBoardId, status: PublicationStatus, url: string | null) {
+  if (!url && status === 'live') {
+    throw Object.assign(new Error('برای ثبت وضعیت «منتشر شده»، لینک آگهی را وارد کنید.'), { status: 400, code: 'LIVE_URL_REQUIRED' });
+  }
+  if (!url) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error();
+  } catch {
+    throw Object.assign(new Error('لینک آگهی باید نشانی معتبر http یا https باشد.'), { status: 400, code: 'BAD_URL' });
+  }
+  const host = JOB_BOARDS.find((item) => item.id === board)?.host;
+  if (status === 'live' && host && parsed.hostname !== host && !parsed.hostname.endsWith(`.${host}`)) {
+    throw Object.assign(new Error('لینک آگهی با جاب‌بورد انتخاب‌شده مطابقت ندارد.'), { status: 400, code: 'WRONG_BOARD_URL' });
+  }
 }
 
 export interface PublicationInput {
@@ -152,11 +192,9 @@ export function recordPublication(
     throw Object.assign(new Error('جاب‌بورد را انتخاب کنید.'), { status: 400, code: 'BAD_BOARD' });
   }
   const url = String(input.url || '').trim().slice(0, 500);
-  if (url && !/^https?:\/\//i.test(url)) {
-    throw Object.assign(new Error('لینک آگهی باید با http یا https شروع شود.'), { status: 400, code: 'BAD_URL' });
-  }
   const stamp = new Date();
-  const status = (STATUSES.includes(input.status as PublicationStatus) ? input.status : 'live') as PublicationStatus;
+  const status = (STATUSES.includes(input.status as PublicationStatus) ? input.status : 'submitted') as PublicationStatus;
+  checkPublicationUrl(board, status, url);
   const row: db.PublicationRow = {
     id: db.uid('pub'),
     orgId: org.id,
@@ -185,11 +223,9 @@ export function updatePublication(
   if (!row) return null;
   const status = STATUSES.includes(input.status as PublicationStatus)
     ? (input.status as PublicationStatus)
-    : (row.status as PublicationStatus);
+    : viewOf(row).status;
   const url = input.url === undefined ? row.url : String(input.url || '').trim().slice(0, 500) || null;
-  if (url && !/^https?:\/\//i.test(url)) {
-    throw Object.assign(new Error('لینک آگهی باید با http یا https شروع شود.'), { status: 400, code: 'BAD_URL' });
-  }
+  checkPublicationUrl(boardIdOf(row.board) || 'other', status, url);
   const closed = status === 'removed' || status === 'expired';
   return viewOf(
     db.savePublication({

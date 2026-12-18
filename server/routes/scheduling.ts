@@ -28,6 +28,9 @@ import { mailBrandOf } from '../mail-brand';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const MAX_SLOTS = 8;
+// Match the process-local scheduling store: admissions for one link must not
+// both reach the external calendar/mail awaits on this instance.
+const bookingsInProgress = new Set<string>();
 
 function originOf(req: express.Request): string {
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
@@ -60,6 +63,8 @@ export function schedulingPublicRoutes() {
 
   const view = (row: db.SchedulingLinkRow): PublicSchedulingLink => {
     const org = db.getOrg(row.orgId);
+    const takenAt = row.slots.find((slot) => slot.takenAtISO)?.takenAtISO;
+    const interview = row.interviewId ? db.getInterview(row.orgId, row.interviewId) : null;
     return {
       org: { name: org?.name || '' },
       candidateName: row.candidateName,
@@ -71,7 +76,8 @@ export function schedulingPublicRoutes() {
       orgTimeNote: 'همهٔ زمان‌ها به وقت تهران است.',
       slots: row.slots.map((s) => ({ startsAtISO: s.startsAtISO, date: s.date, time: s.time, taken: Boolean(s.takenBy) })),
       status: row.status,
-      bookedAtJalali: row.status === 'booked' ? formatJalaliDate(tehranJalaliOf(new Date(row.createdAtISO)), true) : null,
+      bookedAtJalali: row.status === 'booked' && takenAt ? formatJalaliDate(tehranJalaliOf(new Date(takenAt)), true) : null,
+      inviteStatus: row.status !== 'booked' ? null : interview?.inviteSentTo ? 'submitted' : 'unconfirmed',
     };
   };
 
@@ -105,7 +111,8 @@ export function schedulingPublicRoutes() {
       if (!org) return res.status(404).json({ error: 'سازمان یافت نشد.' });
       const rec = db.getResume(row.orgId, row.resumeId);
 
-      let interviewId: string | null = null;
+      if (bookingsInProgress.has(row.id)) return res.status(409).json({ error: 'ثبت زمان در جریان است. کمی بعد همین صفحه را دوباره باز کنید.', code: 'BOOKING_IN_PROGRESS' });
+      bookingsInProgress.add(row.id);
       try {
         const booked = await bookInterview({
           org: org as unknown as OrgPublic,
@@ -125,29 +132,30 @@ export function schedulingPublicRoutes() {
             sendInvite: true,
           },
         });
-        interviewId = booked.interview.id;
-      } catch (err: any) {
-        // Nothing is claimed as booked: the link stays open so the candidate can try another time.
-        return res.status(502).json({ error: err?.message || 'ثبت جلسه ممکن نشد؛ کمی بعد دوباره تلاش کنید.' });
+        const interviewId = booked.interview.id;
+        const stamp = new Date();
+        const next: db.SchedulingLinkRow = {
+          ...row,
+          status: 'booked',
+          interviewId,
+          slots: row.slots.map((s) => (s.startsAtISO === startsAtISO ? { ...s, takenBy: row.candidateName, takenAtISO: stamp.toISOString() } : s)),
+        };
+        db.saveSchedulingLink(next);
+        if (rec) {
+          const stage = db.stagesOf(db.getJob(row.orgId, row.jobId)).find((s) => s.kind === 'interview');
+          if (stage) db.setStage(rec, stage.id);
+        }
+        db.logActivity(row.orgId, null, 'interview.scheduled', `«${row.candidateName}» خودش زمان مصاحبه را انتخاب کرد (${slot.date} — ${slot.time})`, {
+          jobId: row.jobId,
+          resumeId: row.resumeId,
+        });
+        res.json({ link: view(next), interviewId });
+      } catch {
+        // Do not leak the internals of a company's mail or calendar provider.
+        return res.status(502).json({ error: 'ثبت جلسه ممکن نشد؛ کمی بعد دوباره تلاش کنید.' });
+      } finally {
+        bookingsInProgress.delete(row.id);
       }
-
-      const stamp = new Date();
-      const next: db.SchedulingLinkRow = {
-        ...row,
-        status: 'booked',
-        interviewId,
-        slots: row.slots.map((s) => (s.startsAtISO === startsAtISO ? { ...s, takenBy: row.candidateName, takenAtISO: stamp.toISOString() } : s)),
-      };
-      db.saveSchedulingLink(next);
-      if (rec) {
-        const stage = db.stagesOf(db.getJob(row.orgId, row.jobId)).find((s) => s.kind === 'interview');
-        if (stage) db.setStage(rec, stage.id);
-      }
-      db.logActivity(row.orgId, null, 'interview.scheduled', `«${row.candidateName}» خودش زمان مصاحبه را انتخاب کرد (${slot.date} — ${slot.time})`, {
-        jobId: row.jobId,
-        resumeId: row.resumeId,
-      });
-      res.json({ link: view(next), interviewId });
     })
   );
 
@@ -297,6 +305,7 @@ export function schedulingRoutes() {
       const row = db.getSchedulingLink(org.id, str(req.params.id, 80));
       if (!row) return res.status(404).json({ error: 'لینک زمان‌بندی یافت نشد.' });
       if (blockedByJobId(req, res, row.jobId)) return;
+      if (bookingsInProgress.has(row.id)) return res.status(409).json({ error: 'کارجو در حال ثبت زمان است؛ وضعیت را دوباره بررسی کنید.', code: 'BOOKING_IN_PROGRESS' });
       if (row.status === 'booked') return res.status(409).json({ error: 'کارجو زمان را انتخاب کرده است؛ برای تغییر، مصاحبه را لغو کنید.' });
       const next: db.SchedulingLinkRow = { ...row, status: 'cancelled' };
       db.saveSchedulingLink(next);

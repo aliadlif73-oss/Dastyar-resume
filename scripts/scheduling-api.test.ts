@@ -85,6 +85,7 @@ async function main() {
     INTERVIEW_REMINDERS: 'off',
   } as NodeJS.ProcessEnv;
   for (const k of ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'AI_PROVIDER', 'ADMIN_EMAILS', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI', 'LINKEDIN_API_URL', 'LINKEDIN_ACCESS_TOKEN']) delete env[k];
+  for (const k of Object.keys(env)) if (/^SMTP_/.test(k)) delete env[k];
   const child = spawn(process.execPath, [dist], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   child.stdout.on('data', (d) => (log += d));
@@ -163,15 +164,23 @@ async function main() {
     const badSlot = await call('POST', `/api/scheduling/public/${token}/book`, null, { startsAtISO: '2027-01-01T00:00:00.000Z' });
     assert(badSlot.status === 400, 'a time that was not offered cannot be booked');
     const chosen = link.slots[0];
-    const booked = await call('POST', `/api/scheduling/public/${token}/book`, null, { startsAtISO: chosen.startsAtISO });
+    const replies = await Promise.all([
+      call('POST', `/api/scheduling/public/${token}/book`, null, { startsAtISO: chosen.startsAtISO }),
+      call('POST', `/api/scheduling/public/${token}/book`, null, { startsAtISO: chosen.startsAtISO }),
+    ]);
+    const booked = replies.find((r) => r.status === 200) || replies[0];
+    assert(replies.filter((r) => r.status === 200).length === 1 && replies.some((r) => r.status === 409), 'a simultaneous duplicate has only one successful booking');
     assert(booked.status === 200 && booked.json.interviewId, 'the candidate books a slot and an interview is created', `${booked.status} ${JSON.stringify(booked.json?.error || '')}`);
     assert(booked.json.link.status === 'booked', 'the link is marked as booked');
     const after = await call('GET', `/api/scheduling/public/${token}`);
     assert(after.json.link.slots.filter((s: any) => s.taken).length === 1, 'exactly one time is taken');
+    assert(after.json.link.slots.find((s: any) => s.taken)?.startsAtISO === chosen.startsAtISO && Boolean(after.json.link.bookedAtJalali), 'booking receipt preserves the chosen Tehran time on reload');
+    assert(booked.json.link.inviteStatus === 'unconfirmed' && after.json.link.inviteStatus === 'unconfirmed' && smtp.messages.length === 0, 'without a company mailbox the confirmed booking does not claim email submission');
     const twice = await call('POST', `/api/scheduling/public/${token}/book`, null, { startsAtISO: link.slots[1].startsAtISO });
     assert(twice.status === 409, 'the same link cannot be booked twice');
 
     const interviews = await call('GET', `/api/interviews?jobId=${job.id}`, A);
+    assert(interviews.json.items.length === 1, 'the simultaneous duplicate did not create an extra interview');
     const interview = interviews.json.items.find((i: any) => i.id === booked.json.interviewId);
     assert(Boolean(interview) && interview.resumeId === rec.id, 'the interview belongs to the candidate');
     assert(interview.startsAtISO === chosen.startsAtISO, 'the interview starts at the chosen time', interview.startsAtISO);
