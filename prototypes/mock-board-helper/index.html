@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>هویدا | تمرین اتصال مرورگر</title>
+<style>
+  :root{font:16px/1.7 system-ui,sans-serif;color:#142747;background:#f3f6fb;scrollbar-color:#7c94b2 #fff}
+  body{max-width:980px;margin:2.5rem auto;padding:0 1rem}
+  header{margin-bottom:1.75rem}h1{font-size:clamp(1.5rem,5vw,2.4rem);line-height:1.3}
+  .sub{color:#40577a} .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:1rem}
+  section{background:white;border:1px solid #d5deeb;border-radius:16px;padding:1.25rem}
+  label{display:block;font-weight:bold;margin:.65rem 0}
+  input,textarea,select,button{box-sizing:border-box;font:inherit;width:100%;margin-top:.25rem;padding:.45rem .65rem;border:1px solid #7f94b1;border-radius:8px;color:#142747;background:#fff}
+  input:read-only,textarea:read-only{background:#edf1f8}textarea{min-height:8rem;resize:vertical}
+  button{font-weight:bold;background:#0b665a;border-color:#0b665a;color:white;cursor:pointer;margin:.45rem 0}
+  button:disabled{background:#e8eef5;color:#40577a;border-color:#d5deeb;cursor:not-allowed}
+  h2{margin-top:0;font-size:1.2rem} output{display:block;font-weight:600;min-height:1.75rem}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf1f8;padding:.7rem;border-radius:8px}
+  .notice{font-size:.9rem;color:#40577a}.wide{grid-column:1/-1}
+</style>
+<body>
+<header>
+  <h1>هویدا | تمرین اتصال مرورگر</h1>
+  <p class="sub">نمونهٔ محلی با دو کاریابی و دو شرکت ساختگی. این صفحه به هیچ حساب یا کاریابی واقعی وصل نیست.</p>
+</header>
+<main class="grid">
+  <section>
+    <h2>۱. آگهی در هویدا</h2>
+    <label>فضای کاری<select id="workspace">
+      <option value="org-a">شرکت آزمایشی الف</option>
+      <option value="org-b">شرکت آزمایشی ب</option>
+    </select></label>
+    <label>کاریابی مقصد<select id="board">
+      <option value="board-a">کاریابی آزمایشی یک</option>
+      <option value="board-b">کاریابی آزمایشی دو</option>
+    </select></label>
+    <label>عنوان شغل<input id="title" value="کارشناس استخدام"></label>
+    <label>متن عمومی آگهی<textarea id="description">برای همکاری در تیم منابع انسانی به دنبال یک کارشناس استخدام هستیم. جزئیات این آگهی ساختگی است.</textarea></label>
+    <button id="review" type="button">دیدن پیش‌نمایش</button>
+    <pre id="preview" aria-label="پیش‌نمایش فعلی" hidden></pre>
+    <button id="fill" type="button" disabled>تأیید پیش‌نمایش و پرکردن فرم آزمایشی</button>
+    <output id="review-status" aria-live="polite"></output>
+  </section>
+  <section>
+    <h2>۲. فرم کاریابی ساختگی</h2>
+    <form id="mock-form">
+      <output id="destination" aria-label="مقصد فرم"></output>
+      <label>عنوان در کاریابی<input id="board-title" readonly></label>
+      <label>شرح در کاریابی<textarea id="board-description" readonly></textarea></label>
+      <button id="submit" type="submit" disabled>ثبت آگهی آزمایشی برای بررسی</button>
+    </form>
+    <output id="receipt" aria-live="polite"></output>
+    <p class="notice">پرکردن فرم یعنی آماده‌سازی؛ ثبت فقط با دکمهٔ بالا انجام می‌شود. هیچ وضعیت «منتشر شده» از این نمونه صادر نمی‌شود.</p>
+  </section>
+  <section class="wide">
+    <h2>۳. تحویل فایل از خروجی گروهی</h2>
+    <p>خروجی آزمایشی همین آگهی را بگیر، خودت انتخابش کن، بعد ثبت ساختگی در هویدا را تأیید کن. این نمونه پوشهٔ دانلود را خودکار نمی‌خواند.</p>
+    <button id="download" type="button" disabled>دانلود خروجی گروهی آزمایشی</button>
+    <label>انتخاب فایل دانلودشده<input id="file" type="file" accept=".zip,application/zip" disabled></label>
+    <button id="import" type="button" disabled>ورود ساختگی به همین شغل</button>
+    <output id="import-status" aria-live="polite"></output>
+  </section>
+</main>
+<script type="module" src="./demo.mjs"></script>
+</body>
+</html>
