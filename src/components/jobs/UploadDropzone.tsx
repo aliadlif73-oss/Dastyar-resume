@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { FileArchive, FileAudio, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, Loader2, Mail, Presentation, UploadCloud, X } from 'lucide-react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { Download, FileArchive, FileAudio, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, Loader2, Mail, Presentation, UploadCloud, X } from 'lucide-react';
 import { processUploadFiles } from '../../lib/extractText';
+import { createStagingSession, mergeStagedFiles, uploadOriginal, uploadSourceLabel } from '../../lib/uploadStaging';
 import { formatFileSize, toPersianDigits } from '../../lib/normalizeFa';
 import { toast } from '../ui';
 import { usePublicConfig } from '../../lib/config';
@@ -27,68 +28,90 @@ export function UploadDropzone({
   onChange,
   disabled,
   compact,
+  onBusyChange,
 }: {
   files: File[];
   onChange: (files: File[]) => void;
   disabled?: boolean;
   compact?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { maxFileMb, maxFilesPerBatch } = usePublicConfig();
   const maxBytes = maxFileMb * 1024 * 1024;
   const [dragging, setDragging] = useState(false);
   const [unpacking, setUnpacking] = useState<{ current: number; total: number } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  // Unpacking a ZIP takes a while: by then the list may have changed (files
-  // removed, another drop) — always merge into the latest list, not the one
-  // captured when the drop started.
+  // Multiple picks in the same view merge; quitting that view or clearing
+  // aborts its pending work, so it cannot change the next selection.
   const filesRef = useRef(files);
   filesRef.current = files;
-  const pending = useRef(0);
+  const sessionRef = useRef(createStagingSession());
+  const busyRef = useRef(onBusyChange);
+  busyRef.current = onBusyChange;
+  useLayoutEffect(() => () => {
+    sessionRef.current.reset();
+    busyRef.current?.(false);
+  }, []);
 
-  const add = async (list: FileList | File[]) => {
-    const raw = Array.from(list);
-    if (!raw.length) return;
-    pending.current++;
+  const setBusy = (busy: boolean) => {
+    if (!busy) setUnpacking(null);
+    busyRef.current?.(busy);
+  };
+
+  const clearAll = () => {
+    sessionRef.current.reset();
+    setBusy(false);
+    filesRef.current = [];
+    onChange([]);
+  };
+
+  const stage = async (read: () => Promise<File[]> | File[]) => {
+    const operation = sessionRef.current.begin();
+    setBusy(true);
     setUnpacking({ current: 0, total: 0 });
     try {
+      const raw = await read();
+      if (!operation.isCurrent() || !raw.length) return;
       const skipped = { oversized: 0, overLimit: 0 };
       const unpacked = await processUploadFiles(
         raw,
-        (current, total) => setUnpacking({ current, total }),
-        { maxEntryBytes: maxBytes, maxFiles: maxFilesPerBatch },
+        (current, total) => {
+          if (operation.isCurrent()) setUnpacking({ current, total });
+        },
+        { maxEntryBytes: maxBytes, maxFiles: maxFilesPerBatch, signal: operation.signal },
         skipped
       );
-      const latest = filesRef.current;
-      const keys = new Set(latest.map((f) => `${f.name}_${f.size}_${f.lastModified}`));
-      const next = [...latest];
-      let tooBig = skipped.oversized;
-      let dupes = 0;
-      let overBatch = skipped.overLimit;
-      for (const f of unpacked) {
-        if (f.size > maxBytes) {
-          tooBig++;
-          continue;
-        }
-        if (next.length >= maxFilesPerBatch) {
-          overBatch++;
-          continue;
-        }
-        const key = `${f.name}_${f.size}_${f.lastModified}`;
-        if (keys.has(key)) {
-          dupes++;
-          continue;
-        }
-        keys.add(key);
-        next.push(f);
-      }
-      filesRef.current = next;
-      onChange(next);
+      if (!operation.isCurrent()) return;
+      const merged = mergeStagedFiles(filesRef.current, unpacked, { maxBytes, maxFiles: maxFilesPerBatch });
+      filesRef.current = merged.files;
+      onChange(merged.files);
+      const tooBig = skipped.oversized + merged.oversized;
+      const overBatch = skipped.overLimit + merged.overLimit;
       if (tooBig) toast(`${toPersianDigits(tooBig)} فایل بیش از ${toPersianDigits(maxFileMb)} مگابایت بود و اضافه نشد.`, 'error');
       if (overBatch) toast(`در هر نوبت حداکثر ${toPersianDigits(maxFilesPerBatch)} فایل؛ ${toPersianDigits(overBatch)} فایل اضافه نشد.`, 'error');
-      if (dupes) toast(`${toPersianDigits(dupes)} فایل تکراری کنار گذاشته شد.`, 'info');
+    } catch (error) {
+      if (operation.isCurrent() && !(error instanceof DOMException && error.name === 'AbortError')) {
+        toast('آماده‌سازی فایل‌ها ممکن نشد. دوباره از «انتخاب فایل» استفاده کنید.', 'error');
+      }
     } finally {
-      if (--pending.current === 0) setUnpacking(null);
+      if (operation.finish()) setBusy(false);
     }
+  };
+
+  const add = (list: FileList | File[]) => {
+    const raw = Array.from(list);
+    if (raw.length) void stage(() => raw);
+  };
+
+  const pickFromDownloads = () => {
+    const browser = window as Window & {
+      showOpenFilePicker?: (options: { startIn: 'downloads'; multiple: true }) => Promise<Array<{ getFile: () => Promise<File> }>>;
+    };
+    if (!browser.showOpenFilePicker) return inputRef.current?.click();
+    void stage(async () => {
+      const handles = await browser.showOpenFilePicker!({ startIn: 'downloads', multiple: true });
+      return Promise.all(handles.map((handle) => handle.getFile()));
+    });
   };
 
   return (
@@ -144,26 +167,42 @@ export function UploadDropzone({
           }}
         />
       </div>
+      <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+        <button type="button" onClick={pickFromDownloads} disabled={disabled}
+          className="inline-flex gap-1.5 items-center font-semibold text-brand-strong px-2 py-1 rounded-md hover:bg-brand-tint">
+          <Download className="w-3.5 h-3.5" /> انتخاب فایل‌های دانلودشده
+        </button>
+        {unpacking && (
+          <button type="button" onClick={clearAll} disabled={disabled} className="font-semibold px-2 py-1">
+            لغو آماده‌سازی و پاک کردن
+          </button>
+        )}
+      </div>
       {files.length > 0 && (
         <div className="rounded-[12px] border border-line bg-surface">
           <div className="flex items-center justify-between px-3.5 h-10 border-b border-line-2">
-            <span className="text-[12.5px] font-bold text-ink-2">{toPersianDigits(files.length)} فایل آماده تحلیل</span>
-            <button onClick={() => onChange([])} className="text-[12px] font-semibold text-ink-3 hover:text-low-ink" disabled={disabled}>
+            <span className="text-[12.5px] font-bold text-ink-2">{toPersianDigits(files.length)} فایل در پیش‌نمایش، هنوز بارگذاری نشده</span>
+            <button type="button" onClick={clearAll} className="text-[12px] font-semibold text-ink-3 hover:text-low-ink" disabled={disabled}>
               پاک کردن همه
             </button>
           </div>
           <ul className="max-h-[220px] overflow-y-auto hv-scroll divide-y divide-line-2">
             {files.map((f, i) => {
               const Icon = iconFor(f.name);
+              const sourceLabel = uploadSourceLabel(f);
               return (
                 <li key={`${f.name}_${f.size}_${i}`} className="flex items-center gap-3 px-3.5 py-2">
                   <Icon className="w-4 h-4 text-ink-4 shrink-0" strokeWidth={1.8} />
-                  <span className="flex-1 min-w-0 text-[13px] text-ink-2 truncate text-right" dir="auto" title={f.name}>
-                    {f.name}
+                  <span className="flex-1 min-w-0 text-[13px] text-ink-2 truncate text-right" dir="auto" title={sourceLabel}>
+                    {sourceLabel}
                   </span>
-                  <span className="text-[11.5px] text-ink-4 shrink-0">{formatFileSize(f.size)}</span>
+                  <span className="text-[11.5px] text-ink-4 shrink-0">{formatFileSize(uploadOriginal(f).size)}</span>
                   <button
-                    onClick={() => onChange(files.filter((_, k) => k !== i))}
+                    type="button"
+                    onClick={() => {
+                      filesRef.current = filesRef.current.filter((entry) => entry !== f);
+                      onChange(filesRef.current);
+                    }}
                     disabled={disabled}
                     aria-label={`حذف ${f.name}`}
                     className="w-7 h-7 rounded-md flex items-center justify-center text-ink-4 hover:text-low-ink hover:bg-low-soft"

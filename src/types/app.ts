@@ -289,7 +289,7 @@ export interface ReportsData {
   };
 }
 
-export type ResumeSourceKind = 'careers' | 'referral' | 'linkedin' | 'direct';
+export type ResumeSourceKind = 'careers' | 'referral' | 'linkedin' | 'direct' | 'jobvision' | 'jobinja';
 
 export interface SearchResults {
   jobs: { id: string; roleTitle: string; departmentName: string; status: JobStatus; total: number }[];

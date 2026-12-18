@@ -1,3 +1,4 @@
+import { rememberUploadOriginal, setUploadSource } from './uploadStaging';
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { normalizePersianText } from './normalizeFa';
 import { assemblePageText, type PdfTextItem } from './pdfLayout';
@@ -457,6 +458,9 @@ export async function extractResumeContent(file: File | Blob, fileName: string):
  * Recursively extracts files from ZIP archives with real-time progress callbacks.
  */
 export interface UnpackLimits {
+  /** Abort pending work after the recruiter clears or closes the selection. */
+  signal?: AbortSignal;
+
   /** Entries that declare more bytes than this are not unpacked (counted in `skipped.oversized`). */
   maxEntryBytes?: number;
   /** Stop once this many files are collected (the rest is counted in `skipped.overLimit`). */
@@ -470,14 +474,17 @@ export async function processUploadFiles(
   skipped: { oversized: number; overLimit: number } = { oversized: 0, overLimit: 0 }
 ): Promise<File[]> {
   const flattened: File[] = [];
+  const checkCancelled = () => limits.signal?.throwIfAborted();
 
   for (const f of rawFiles) {
+    checkCancelled();
     const ext = getExtension(f.name);
     if (ext === 'zip') {
       try {
         const JSZip = await loadJSZip();
         const zip = new JSZip();
-        const loaded: any = await withTimeout(zip.loadAsync(f), 120_000, 'باز کردن فایل فشرده');
+        const loaded: any = await withTimeout(zip.loadAsync(await f.arrayBuffer()), 120_000, 'باز کردن فایل فشرده');
+        checkCancelled();
         const entries = Object.keys(loaded.files);
 
         // Every real file is a candidate (the server reads any format);
@@ -489,6 +496,7 @@ export async function processUploadFiles(
 
         let count = 0;
         for (let i = 0; i < validKeys.length; i++) {
+          checkCancelled();
           const relativePath = validKeys[i];
           const zipEntry = loaded.files[relativePath];
           if (limits.maxFiles && flattened.length >= limits.maxFiles) {
@@ -501,13 +509,18 @@ export async function processUploadFiles(
             skipped.oversized++;
             continue;
           }
-          const blob = await zipEntry.async('blob');
+          const payload = await zipEntry.async('uint8array');
+          checkCancelled();
           const innerFileName = zipEntry.name.split('/').pop() || zipEntry.name;
-          const unpackedFile = new File([blob], innerFileName, {
-            type: blob.type || 'application/octet-stream',
-            lastModified: zipEntry.date?.getTime() || Date.now(),
+          const unpackedFile = new File([payload], innerFileName, {
+            type: 'application/octet-stream',
+            lastModified: zipEntry.date?.getTime() ?? f.lastModified,
           });
-          flattened.push(await normalizeImageFile(unpackedFile));
+          const normalized = await normalizeImageFile(unpackedFile);
+          checkCancelled();
+          rememberUploadOriginal(normalized, unpackedFile);
+          setUploadSource(normalized, { archiveName: f.name, relativePath });
+          flattened.push(normalized);
           count++;
           if (onProgress) {
             onProgress(count, validKeys.length, innerFileName);
@@ -517,14 +530,20 @@ export async function processUploadFiles(
           await new Promise((r) => setTimeout(r, 0));
         }
       } catch (err) {
+        checkCancelled();
         console.error('Error unpacking zip file:', err);
         flattened.push(f);
       }
     } else {
-      flattened.push(await normalizeImageFile(f));
+      const normalized = await normalizeImageFile(f);
+      checkCancelled();
+      rememberUploadOriginal(normalized, f);
+      if (f.webkitRelativePath) setUploadSource(normalized, { relativePath: f.webkitRelativePath });
+      flattened.push(normalized);
     }
   }
 
+  checkCancelled();
   return flattened;
 }
 

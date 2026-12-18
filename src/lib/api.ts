@@ -11,6 +11,7 @@ import type {
   JobUnderstanding,
   MessageKind,
   PagedResult,
+  ResumeExportBoard,
   ResumeListItem,
   ResumePage,
   ResumeQuery,
@@ -486,6 +487,8 @@ export const api = {
     remove: (id: string) => del<{ ok: boolean }>(`/api/jobs/${id}`),
     analysis: (id: string, state: 'start' | 'cancel', opts?: RequestOptions) =>
       post<{ job: Job }>(`/api/jobs/${id}/analysis`, { state }, opts),
+    importResumeExport: (id: string, b: { board: ResumeExportBoard; requestId: string; fileName: string; fileBase64: string }) =>
+      post<{ id: string; replayed: boolean }>(`/api/jobs/${encodeURIComponent(id)}/resume-export`, b, { timeoutMs: 120_000 }),
     evaluate: (id: string, b: EvaluatePayload, opts?: RequestOptions) =>
       post<{ record: ResumeListItem; stats: JobStats }>(`/api/jobs/${id}/evaluate`, b, {
         // Base64 uploads of large scans need more time on slow connections; the

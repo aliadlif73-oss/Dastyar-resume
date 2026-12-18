@@ -2221,6 +2221,18 @@ export class JobGoneError extends Error {
   }
 }
 
+export class ResumeOriginalSaveError extends Error {
+  constructor() { super('ذخیرهٔ اصل رزومه انجام نشد. همان فایل را دوباره امتحان کنید.'); }
+}
+
+export class ResumeImportClosedError extends Error {
+  constructor() { super('این فرصت شغلی بسته شده است.'); }
+}
+
+export function findResumeByExportRequest(orgId: string, jobId: string, requestId: string): ResumeRecord | undefined {
+  return resumesOfJob(jobId).find((rec) => rec.orgId === orgId && rec.exportImport?.requestId === requestId);
+}
+
 export async function saveEvaluation(input: {
   job: Job;
   uploadedBy: string | null;
@@ -2229,6 +2241,8 @@ export async function saveEvaluation(input: {
   unjudgeableReason: string | null;
   /** Set when the candidate came from a sourcing search instead of an upload. */
   source?: ResumeRecord['source'];
+  exportImport?: ResumeRecord['exportImport'];
+  requireOriginalFile?: boolean;
   fileBase64?: string;
   evaluation?: CandidateEvaluation;
   errorMessage?: string;
@@ -2241,6 +2255,12 @@ export async function saveEvaluation(input: {
   const id = uid('res');
   if (jobs.get(job.id) !== job) throw new JobGoneError();
   const file = await writeResumeFile(job.orgId || 'legacy', job.id, id, input.fileName, input.fileBase64);
+  // An import receipt may not refer to an application with a missing original.
+  if ((input.requireOriginalFile || input.exportImport) && !file) throw new ResumeOriginalSaveError();
+  if (input.exportImport && job.status === 'closed') {
+    deleteFileQuietly(file?.relPath);
+    throw new ResumeImportClosedError();
+  }
   // Deleted (or its workspace removed) while the file was being written.
   if (jobs.get(job.id) !== job) {
     deleteFileQuietly(file?.relPath);
@@ -2268,6 +2288,7 @@ export async function saveEvaluation(input: {
     fileSize: file?.size ?? null,
     extractedText: (input.extractedText || '').slice(0, 20000),
     source: input.source ?? null,
+    ...(input.exportImport ? { exportImport: input.exportImport } : {}),
     unjudgeableReason: input.unjudgeableReason,
     errorMessage: isError ? input.errorMessage || 'خطا در تحلیل' : null,
     candidateName: ev?.candidateName || null,
@@ -4464,6 +4485,8 @@ export function reports(orgId: string, range: ReportRange): ReportsData {
     referral: 'معرفی همکار',
     linkedin: 'جست‌وجوی استعداد',
     direct: 'بارگذاری دستی',
+    jobvision: 'خروجی دستی جاب‌ویژن',
+    jobinja: 'خروجی دستی جابینجا',
   };
   const isHired = (r: ResumeRecord) => {
     if (r.decisionStatus === 'approved' && r.stageId) {
@@ -4475,7 +4498,7 @@ export function reports(orgId: string, range: ReportRange): ReportsData {
   };
   const sourceMap = new Map<ResumeSourceKind, { count: number; hired: number }>();
   for (const r of inRange) {
-    const kind: ResumeSourceKind = (r.source?.kind as ResumeSourceKind) || 'direct';
+    const kind: ResumeSourceKind = r.source?.kind || (r.exportImport?.board === 'other' ? 'direct' : r.exportImport?.board) || 'direct';
     const row = sourceMap.get(kind) || { count: 0, hired: 0 };
     row.count++;
     if (isHired(r)) row.hired++;

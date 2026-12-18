@@ -70,7 +70,9 @@ import {
   toast,
 } from '../components/ui';
 import { RejectModal } from '../components/candidates/CandidateModals';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, fileToBase64 } from '../lib/api';
+import { runResumeExportBatch } from '../lib/resumeExportBatch';
+import { uploadOriginal } from '../lib/uploadStaging';
 import { useAuth, useCan } from '../lib/auth';
 import { useAnalysis } from '../lib/analysis';
 import { clearCompare, forgetCompareJob, removeFromCompare, toggleCompare } from '../lib/compare';
@@ -81,7 +83,7 @@ import { candidateName, faDate, faNumber, toPersianDigits } from '../lib/format'
 import { navigate, setQuery, useLocation } from '../lib/router';
 import { useAsync, useDebounced, useMediaQuery } from '../lib/useAsync';
 import { useTitle } from '../lib/useTitle';
-import { ROLE_DOC_VERSION_CAP, type DecisionFilter, type DecisionStatus, type Job, type JobAccessPayload, type MatchFilter, type NoveltyFilter, type ResumeListItem, type ResumeSort, type RoleDoc } from '../types/screening';
+import { ROLE_DOC_VERSION_CAP, type DecisionFilter, type DecisionStatus, type Job, type JobAccessPayload, type MatchFilter, type NoveltyFilter, type ResumeExportBoard, type ResumeListItem, type ResumeSort, type RoleDoc } from '../types/screening';
 
 type JobTab = 'candidates' | 'board' | 'interviews' | 'roledoc' | 'questions' | 'requisition' | 'criteria' | 'publish';
 
@@ -729,6 +731,64 @@ export default function JobDetail({ id }: { id: string }) {
   const [boardVersion, setBoardVersion] = useState(0);
   const boardQ = useAsync(() => api.jobs.board(id), [id, boardVersion, tab === 'board']);
   const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadPreparing, setUploadPreparing] = useState(false);
+
+  const [exportSource, setExportSource] = useState<ResumeExportBoard | ''>('');
+  const [importProgress, setImportProgress] = useState<{ done: number; total: number } | null>(null);
+  const [importFailures, setImportFailures] = useState<string[]>([]);
+  const importBusy = useRef(false);
+  const importIds = useRef(new WeakMap<File, string>());
+
+  const cancelUploadSelection = () => {
+    if (importBusy.current) return;
+    setUploadFiles([]);
+    setUploadPreparing(false);
+    setExportSource('');
+    setImportFailures([]);
+    importIds.current = new WeakMap();
+    setUploadOpen(false);
+  };
+
+  const startExportImport = async () => {
+    if (!job || !exportSource || !uploadFiles.length || uploadPreparing || importBusy.current) return;
+    const planned = uploadFiles;
+    const board = exportSource;
+    importBusy.current = true;
+    setImportFailures([]);
+    setImportProgress({ done: 0, total: planned.length });
+    try {
+      const result = await runResumeExportBatch(
+        planned,
+        (file) => {
+          let requestId = importIds.current.get(file);
+          if (!requestId) {
+            requestId = globalThis.crypto.randomUUID();
+            importIds.current.set(file, requestId);
+          }
+          return requestId;
+        },
+        async (file, requestId) => {
+          const original = uploadOriginal(file);
+          return api.jobs.importResumeExport(job.id, { board, requestId, fileName: original.name, fileBase64: await fileToBase64(original) });
+        },
+        (done, total) => setImportProgress({ done, total })
+      );
+      setUploadFiles(result.failed.map(({ file }) => file));
+      setImportFailures(result.failed.map(({ file, error }) => `${file.name}: ${error}`));
+      if (result.saved) {
+        emitChange('resumes', id);
+        emitChange('jobs', id);
+      }
+      toast(
+        `${toPersianDigits(result.saved)} فایل بدون تحلیل ثبت شد${result.failed.length ? `؛ ${toPersianDigits(result.failed.length)} مورد نیاز به تلاش دوباره دارد` : ''}.`,
+        result.failed.length ? 'info' : 'success'
+      );
+    } finally {
+      importBusy.current = false;
+      setImportProgress(null);
+    }
+  };
+
   const [editOpen, setEditOpen] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -736,11 +796,8 @@ export default function JobDetail({ id }: { id: string }) {
   const running = run?.status === 'running';
 
   const startUpload = (files: File[]) => {
-    if (!job) return;
-    if (analysis.start(job, files)) {
-      setUploadOpen(false);
-      setUploadFiles([]);
-    }
+    if (!job || uploadPreparing) return;
+    if (analysis.start(job, files)) cancelUploadSelection();
   };
 
   const setStatus = async (status: Job['status']) => {
@@ -1261,12 +1318,12 @@ export default function JobDetail({ id }: { id: string }) {
                           description={closed ? 'این فرصت بسته شده است؛ برای افزودن رزومه آن را دوباره باز کنید.' : 'رزومه‌ها را بارگذاری کنید تا هویدا آن‌ها را با معیارهای این فرصت بسنجد.'}
                           compact
                         />
-                        {!closed && (
+                        {!closed && !uploadOpen && (
                           <div className="max-w-[640px] mx-auto">
-                            <UploadDropzone files={uploadFiles} onChange={setUploadFiles} compact />
+                            <UploadDropzone files={uploadFiles} onChange={setUploadFiles} onBusyChange={setUploadPreparing} compact />
                             {uploadFiles.length > 0 && (
                               <div className="flex justify-end mt-3">
-                                <Button icon={Play} onClick={() => startUpload(uploadFiles)}>
+                                <Button icon={Play} disabled={uploadPreparing} onClick={() => startUpload(uploadFiles)}>
                                   شروع تحلیل {toPersianDigits(uploadFiles.length)} رزومه
                                 </Button>
                               </div>
@@ -1304,23 +1361,50 @@ export default function JobDetail({ id }: { id: string }) {
 
       <Modal
         open={uploadOpen}
-        onClose={() => setUploadOpen(false)}
+        onClose={cancelUploadSelection}
         size="lg"
         icon={<UploadCloud className="w-5 h-5 text-brand-strong" />}
         title={`افزودن رزومه به «${job.roleTitle}»`}
-        description="رزومه‌های تازه با همان معیارهای این فرصت سنجیده می‌شوند و کنار کاندیداهای قبلی رتبه می‌گیرند."
+        description="فایل‌ها را برای همین فرصت انتخاب کنید. می‌توانید بدون تحلیل ثبت کنید یا جداگانه تحلیل را شروع کنید."
         footer={
           <>
-            <Button variant="secondary" onClick={() => setUploadOpen(false)}>
+            <Button variant="secondary" disabled={Boolean(importProgress)} onClick={cancelUploadSelection}>
               انصراف
             </Button>
-            <Button icon={Play} disabled={!uploadFiles.length} onClick={() => startUpload(uploadFiles)}>
+            <Button variant="secondary" icon={UploadCloud} loading={Boolean(importProgress)}
+              disabled={!exportSource || !uploadFiles.length || uploadPreparing || Boolean(importProgress)}
+              onClick={() => void startExportImport()}>
+              {importFailures.length ? 'تلاش دوبارهٔ فایل‌های باقی‌مانده' : 'ثبت بدون تحلیل'}
+            </Button>
+            <Button icon={Play} disabled={!uploadFiles.length || uploadPreparing || Boolean(importProgress) || importFailures.length > 0} onClick={() => startUpload(uploadFiles)}>
               {uploadFiles.length ? `شروع تحلیل ${toPersianDigits(uploadFiles.length)} رزومه` : 'شروع تحلیل'}
             </Button>
           </>
         }
       >
-        <UploadDropzone files={uploadFiles} onChange={setUploadFiles} />
+        <div className="space-y-3">
+          <label className="block text-[13px] font-semibold">
+            منبع فایل‌ها برای ثبت بدون تحلیل
+            <select className="mt-1 block w-full rounded-md border border-line bg-surface px-2 py-2"
+              disabled={Boolean(importProgress) || importFailures.length > 0}
+              value={exportSource} onChange={(e) => setExportSource(e.currentTarget.value as ResumeExportBoard | '')}>
+              <option value="">منبع را انتخاب کنید</option>
+              <option value="jobvision">جاب‌ویژن</option>
+              <option value="jobinja">جابینجا</option>
+              <option value="other">بارگذاری دستی / منبع دیگر</option>
+            </select>
+          </label>
+          <p className="text-[12px] text-ink-3">این مسیر فقط فایل‌های انتخابی شما را وارد می‌کند؛ اتصال یا همگام‌سازی کاریابی نیست.</p>
+          <UploadDropzone files={uploadFiles} onChange={setUploadFiles} onBusyChange={setUploadPreparing}
+            disabled={Boolean(importProgress) || importFailures.length > 0} />
+          {importProgress && <p role="status">{toPersianDigits(importProgress.done)} از {toPersianDigits(importProgress.total)} فایل بررسی شد.</p>}
+          {importFailures.length > 0 && (
+            <details className="text-[12px] text-ink-3" open>
+              <summary>{toPersianDigits(importFailures.length)} فایل ثبت نشد؛ فقط همان‌ها دوباره ارسال می‌شوند.</summary>
+              <ul className="max-h-32 overflow-auto">{importFailures.map((failure, index) => <li key={index}>{failure}</li>)}</ul>
+            </details>
+          )}
+        </div>
       </Modal>
 
       <EditJobModal job={job} open={editOpen} onClose={() => setEditOpen(false)} onSaved={(j) => jobQ.setData({ job: j })} />
