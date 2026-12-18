@@ -83,15 +83,20 @@ export interface PublicRoom {
   status: 'open' | 'closed';
   scheduledStartJalali: string | null;
   expiresAtJalali: string;
-  /**
-   * ICE servers the browser may use. STUN always; TURN **only** when the
-   * workspace connected its own relay (settings › connections › TURN).
-   */
-  iceServers: { urls: string | string[]; username?: string; credential?: string }[];
-  /** True when a relay the customer controls is in the list above. */
+  /** ICE servers provided to this participant; not evidence of the selected path. */
+  iceServers: RoomIceConfig['servers'];
+  /** True when a relay is present in the supplied ICE configuration. */
   relayConfigured: boolean;
+  relaySource: RoomIceConfig['relaySource'];
   /** Said on screen, in Persian, so nobody has to guess. */
   relayNote: string;
+}
+
+export interface RoomIceConfig {
+  servers: { urls: string | string[]; username?: string; credential?: string }[];
+  relayConfigured: boolean;
+  relaySource: 'company' | 'operator' | 'none';
+  note: string;
 }
 
 /** «رلهٔ TURN» — what the settings card may know about the workspace's relay. */

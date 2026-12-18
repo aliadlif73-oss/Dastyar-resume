@@ -27,7 +27,7 @@ import {
   stateOf,
   touchPresence,
 } from '../room';
-import { iceServersFor, relayNote, turnStatus } from '../turn';
+import { roomIceFor } from '../turn';
 import { h, str } from './util';
 
 function fail(res: express.Response, err: unknown) {
@@ -163,7 +163,7 @@ export function roomRoutes() {
       res.json({
         room: listRoomsFor(org.id, { interviewId: row.interviewId || undefined }).find((r) => r.id === row.id) || null,
         // The host's own ephemeral relay credentials (never the candidate's).
-        ice: { servers: iceServersFor(org.id, 'host'), relayConfigured: turnStatus(org.id).configured, note: relayNote(org) },
+        ice: roomIceFor(org.id, 'host'),
       });
     })
   );

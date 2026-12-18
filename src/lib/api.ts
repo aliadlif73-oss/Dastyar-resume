@@ -68,7 +68,7 @@ import type { CareerApplicationInput, CareerApplicationResult, CareerSettings, P
 import type { CandidateComment, InterviewFeedback, PipelineBoard, PipelineStage, ScorecardSummary } from '../types/pipeline';
 import type { JobOffer, OfferApprovalConfig, OfferDecisionInput, OfferStatus, OfferTerms, PublicOffer } from '../types/offers';
 import type { HrisPushResult, HrisRoster } from '../types/hris';
-import type { InterviewRoom, PublicRoom, RoomPoll, SignalKind } from '../types/room';
+import type { InterviewRoom, PublicRoom, RoomIceConfig, RoomPoll, SignalKind } from '../types/room';
 import type { InboxView } from '../types/inbox';
 import type { TurnStatusPublic } from '../types/room';
 import type { JobBoardId, JobPublication, PublicationsView, PublicationKit } from '../types/jobboard';
@@ -1035,7 +1035,7 @@ export const api = {
     byToken: (token: string) =>
       get<{
         room: InterviewRoom | null;
-        ice?: { servers: PublicRoom['iceServers']; relayConfigured: boolean; note: string };
+        ice?: RoomIceConfig;
       }>(`/api/rooms/by-token/${encodeURIComponent(token)}`),
     close: (id: string) => post<{ room: InterviewRoom }>(`/api/rooms/${encodeURIComponent(id)}/close`, {}),
     hostSignals: (id: string, since: number) => get<RoomPoll>(`/api/rooms/${encodeURIComponent(id)}/signals?since=${since}`),
