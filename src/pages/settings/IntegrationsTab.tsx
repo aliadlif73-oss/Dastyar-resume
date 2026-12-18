@@ -915,7 +915,7 @@ function TurnCard() {
       setTurn(res.turn);
       setSecret('');
       setCredential('');
-      toast('رلهٔ TURN ذخیره شد؛ از تماس بعدی، مرورگر نشانی‌های رله را می‌گیرد.');
+      toast('تنظیمات رلهٔ سازمان ذخیره شد. اتصال واقعی هنوز تست نشده است.');
     } catch (err: any) {
       toast(err?.message || 'ذخیرهٔ تنظیمات رله ممکن نشد.', 'error');
     } finally {
@@ -927,7 +927,7 @@ function TurnCard() {
     try {
       const res = await api.integrations.disconnectTurn();
       setTurn(res.turn);
-      toast('رله قطع شد؛ تماس‌ها دوباره مستقیم می‌شوند.', 'info');
+      toast('رلهٔ سازمان حذف شد. گزینهٔ اتصال هر اتاق را در صفحهٔ اتاق ببینید.', 'info');
     } catch (err: any) {
       toast(err?.message || 'قطع رله ممکن نشد.', 'error');
     } finally {
@@ -941,13 +941,13 @@ function TurnCard() {
         icon={Radio}
         title="رلهٔ TURN برای تماس زنده"
         subtitle="سرور خودتان، تا شبکهٔ شرکتی تماس را نبندد"
-        action={configured ? <Chip tone="brand" icon={CheckCircle2}>وصل</Chip> : <Chip tone="neutral">وصل نشده</Chip>}
+        action={configured ? <Chip tone="brand" icon={CheckCircle2}>ثبت شده</Chip> : <Chip tone="neutral">برای سازمان ثبت نشده</Chip>}
       />
       <div className="space-y-3">
         <p className="text-[12.5px] text-ink-3 leading-relaxed">
-          تماس زندهٔ هویدا مستقیم بین دو مرورگر است و تصویر و صدا از سرور ما عبور نمی‌کند. روی شبکه‌ای که اتصال مستقیم را
-          می‌بندد (NAT متقارن یا فایروال شرکتی)، به یک رله نیاز است. هویدا رلهٔ عمومی ندارد؛ رلهٔ خودتان (coturn یا سرویس
-          پولی TURN) را این‌جا وصل کنید و بگذارید مرورگر نشانی‌هایش را بگیرد.
+          مرورگر می‌تواند مستقیم یا با واسطهٔ رله وصل شود. رلهٔ سازمان را اینجا ثبت کنید. اگر رلهٔ سازمان در دسترس
+          نباشد، بسته به تنظیمات از رلهٔ پلتفرم یا فقط اتصال مستقیم استفاده می‌شود. در صفحهٔ اتاق، گزینهٔ اتصال را جدا از
+          مسیر واقعی تماس می‌بینید.
         </p>
         <TextInput
           label="نشانی رله"
@@ -1040,7 +1040,7 @@ function TurnCard() {
         onClose={() => setConfirmOff(false)}
         onConfirm={() => void disconnect()}
         title="رلهٔ TURN قطع شود؟"
-        description="اتاق‌های بعدی فقط STUN می‌گیرند؛ روی شبکهٔ شرکتی ممکن است تماس برقرار نشود، اما هیچ داده‌ای از دست نمی‌رود."
+        description="تنظیمات رلهٔ سازمان حذف می‌شود. اتاق‌های بعدی، بسته به تنظیمات، گزینهٔ رلهٔ پلتفرم یا فقط اتصال مستقیم خواهند داشت."
         confirmLabel="قطع کن"
       />
     </Card>
