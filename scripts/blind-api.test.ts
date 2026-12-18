@@ -9,6 +9,7 @@
  *
  * Run with: npm run build && npx tsx scripts/blind-api.test.ts
  */
+import { localTestPort } from './local-test-port';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -24,7 +25,7 @@ async function main() {
   const dist = path.join(process.cwd(), 'dist', 'server.cjs');
   if (!fs.existsSync(dist)) throw new Error('Run `npm run build` first.');
   const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-blind-'));
-  const PORT = 5900 + Math.floor(Math.random() * 200);
+  const PORT = await localTestPort();
   const BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,

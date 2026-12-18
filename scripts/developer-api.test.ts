@@ -7,6 +7,7 @@
  *
  * Run with: npm run build && npx tsx scripts/developer-api.test.ts
  */
+import { localTestPort } from './local-test-port';
 import { spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -57,7 +58,7 @@ async function main() {
   const receiver = await mockReceiver();
   const hookPort = (receiver.server.address() as any).port;
   const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-dev-'));
-  const PORT = 4900 + Math.floor(Math.random() * 200);
+  const PORT = await localTestPort();
   const BASE = `http://127.0.0.1:${PORT}`;
   const env = {
     ...process.env,

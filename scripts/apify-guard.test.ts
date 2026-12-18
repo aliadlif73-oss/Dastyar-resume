@@ -22,7 +22,11 @@ function assert(cond: boolean, label: string, extra = '') {
 }
 
 const TOKEN = 'apify_api_guard_token';
-const calls: Array<{ method: string; path: string }> = [];
+const calls: Array<{ method: string; path: string; query: URLSearchParams; auth: string | undefined }> = [];
+const price = { startedAt: '2020-01-01T00:00:00.000Z', pricingModel: 'PAY_PER_EVENT', isPPEPlatformUsagePaidByUser: false };
+let metadata: Record<string, unknown> = {};
+let applyReceiptCap = true;
+const eligibleMetadata = () => ({ id: 'public-fixture-id', userId: 'publisher', isPublic: true, pricingInfos: [price] });
 
 /** An Apify that starts runs and never finishes them. */
 function mockApify(): Promise<http.Server> {
@@ -32,11 +36,20 @@ function mockApify(): Promise<http.Server> {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
     };
-    calls.push({ method: req.method || '', path: url.pathname });
-    if (url.searchParams.get('token') !== TOKEN) return send(401, { error: { message: 'Invalid token' } });
+    calls.push({ method: req.method || '', path: url.pathname, query: url.searchParams, auth: req.headers.authorization });
+    if (url.searchParams.get('token') !== TOKEN && req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: { message: 'Invalid token' } });
     req.on('data', () => undefined);
     req.on('end', () => {
-      if (url.pathname === '/v2/users/me') return send(200, { data: { username: 'guard-test' } });
+      if (url.pathname === '/v2/users/me') return send(200, { data: { id: 'runner', username: 'guard-test' } });
+      if (req.method === 'GET' && /\/v2\/actors\/[^/]+$/.test(url.pathname)) return send(200, { data: metadata });
+      if (req.method === 'POST' && url.pathname === '/v2/actors/public-fixture-id/runs') {
+        return send(201, { data: {
+          id: 'run-pilot', actId: 'public-fixture-id', defaultDatasetId: 'ds-pilot', status: 'READY', standby: null,
+          pricingInfo: price,
+          options: { maxTotalChargeUsd: applyReceiptCap ? Number(url.searchParams.get('maxTotalChargeUsd')) : 5, isMaxTotalChargeUsdSetByUser: applyReceiptCap, timeoutSecs: 60, restartOnError: false },
+        } });
+      }
+      if (req.method === 'POST' && url.pathname === '/v2/actor-runs/run-pilot/abort') return send(200, { data: { id: 'run-pilot', status: 'ABORTED' } });
       if (req.method === 'POST' && /\/v2\/acts\/[^/]+\/runs$/.test(url.pathname)) {
         return send(201, { data: { id: 'run-slow', defaultDatasetId: 'ds-slow', status: 'RUNNING' } });
       }
@@ -71,6 +84,7 @@ async function main() {
     APP_SECRET: 'apify-guard-secret-0123456789',
     // 120 ms instead of ten minutes: the same code path, quickly.
     APIFY_MAX_WAIT_MS: '120',
+    APIFY_PILOT_LOOPBACK_TEST: '1',
   } as NodeJS.ProcessEnv;
   for (const k of ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'AI_PROVIDER', 'ADMIN_EMAILS', 'LINKEDIN_API_URL', 'LINKEDIN_ACCESS_TOKEN', 'LINKEDIN_API_TOKEN']) delete env[k];
 
@@ -149,6 +163,54 @@ async function main() {
     // The usage counter still shows what happened.
     const status = await call('GET', '/api/integrations/status', admin);
     assert(status.json.sourcing.usage.today === 1 && status.json.sourcing.usage.dailyLimit === 5 && status.json.sourcing.usage.remaining === 4 && savedConn.json.sourcing.dailyLimit === 20, 'the attempt is counted against the daily cap', JSON.stringify(status.json.sourcing.usage));
+    assert(status.json.sourcing.providerKind === 'apify', 'the workspace status can offer Apify-only pilot controls');
+
+    const pilot = (cap: unknown) => call('POST', '/api/sourcing/searches', admin, {
+      departmentId: dept.id, jobId: job.id, prompt: 'دادهٔ ساختگی برای آزمون', openToWorkOnly: true, apifyPilotCapUsd: cap,
+    });
+    const starts = () => calls.filter(({ method, path }) => method === 'POST' && /\/runs$/.test(path));
+    const priorCalls = calls.length;
+    for (const invalid of [-1, 0, '1', 1.01, 0.121, null]) {
+      const test = await pilot(invalid);
+      assert(test.status === 400 && test.json.code === 'APIFY_PILOT_CAP_INVALID', `a malformed cap is refused: ${String(invalid)}`);
+    }
+    assert(calls.length === priorCalls, 'invalid caps never contact Apify');
+    const moreFixtureQuota = await call('PUT', '/api/admin/connections/sourcing', admin, { dailyLimit: 50, orgDailyLimit: 50 });
+    assert(moreFixtureQuota.status === 200, 'the fake test account has room for independent negative cases');
+    const rejectedCases: Array<[string, Record<string, unknown>]> = [
+      ['no pricing metadata', { ...eligibleMetadata(), pricingInfos: [] }],
+      ['pay per result', { ...eligibleMetadata(), pricingInfos: [{ ...price, pricingModel: 'PRICE_PER_DATASET_ITEM' }] }],
+      ['platform costs passed through', { ...eligibleMetadata(), pricingInfos: [{ ...price, isPPEPlatformUsagePaidByUser: true }] }],
+      ['unknown platform costs', { ...eligibleMetadata(), pricingInfos: [{ ...price, isPPEPlatformUsagePaidByUser: null }] }],
+      ['the runner owns the Actor', { ...eligibleMetadata(), userId: 'runner' }],
+      ['a standby Actor', { ...eligibleMetadata(), actorStandby: { isEnabled: true } }],
+      ['the minimum is above budget', { ...eligibleMetadata(), pricingInfos: [{ ...price, minimalMaxTotalChargeUsd: 1.25 }] }],
+      ['imminent pricing changes', { ...eligibleMetadata(), pricingInfos: [price, { ...price, startedAt: new Date(Date.now() + 55_000).toISOString() }] }],
+      ['the effective plan is not the first record', { ...eligibleMetadata(), pricingInfos: [price, { ...price, startedAt: '2021-01-01T00:00:00.000Z', pricingModel: 'FREE' }] }],
+    ];
+    const priorStarts = starts().length;
+    for (const [label, invalid] of rejectedCases) {
+      metadata = invalid;
+      const test = await pilot(1);
+      assert(test.status === 409 && test.json.code === 'APIFY_PILOT_CAP_UNVERIFIED', `no pilot for ${label}`, String(test.status));
+    }
+    assert(starts().length === priorStarts, 'ambiguous or separately billable pricing never starts a run');
+
+    metadata = eligibleMetadata();
+    const startedPilot = await pilot(1);
+    assert(startedPilot.status === 202, 'eligible capped pilot starts exactly once', String(startedPilot.status));
+    const request = starts().at(-1);
+    assert(starts().length === priorStarts + 1 && request?.path === '/v2/actors/public-fixture-id/runs', 'start is pinned to the checked Actor ID');
+    assert(request?.query.get('maxTotalChargeUsd') === '1' && request.query.get('timeout') === '60' && request.query.get('restartOnError') === 'false', 'the provider receives the exact amount, timeout and no retry');
+    assert(request?.query.get('forcePermissionLevel') === 'LIMITED_PERMISSIONS' && !request.query.get('token') && request.auth === `Bearer ${TOKEN}`, 'the pilot limits Actor permissions and stays off token-in-URL');
+    assert(/سقف همین اجرا/.test(startedPilot.json.search.message || ''), 'the workspace sees the confirmed per-run cap, not an estimated bill');
+
+    applyReceiptCap = false;
+    const uncertain = await pilot(1);
+    assert(uncertain.status === 502 && uncertain.json.code === 'APIFY_PILOT_RUN_UNCERTAIN', 'an unconfirmed cap cannot report a successful run');
+    assert(starts().length === priorStarts + 2 && calls.some((c) => c.method === 'POST' && c.path === '/v2/actor-runs/run-pilot/abort'), 'an uncertain start is not retried and an identified run is stopped');
+    const finalStatus = await call('GET', '/api/integrations/status', admin);
+    assert(finalStatus.json.sourcing.usage.dailyLimit === 50, 'setting a pilot cap does not rewrite the configured workspace limit');
   } finally {
     if (!child.killed) child.kill('SIGKILL');
     apify.close();

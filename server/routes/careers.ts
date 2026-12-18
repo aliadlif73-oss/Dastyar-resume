@@ -18,7 +18,7 @@ import { evaluateResume } from '../ai/screening';
 import { ingestDocument } from '../ingest';
 import { isEmailConfigured, sendMail } from '../mailer';
 import { friendlySmtpError } from '../mailer';
-import { formatJalaliDate, toPersianDigits } from '../../src/utils/jalali';
+import { formatJalaliDate, toEnglishDigits, toPersianDigits } from '../../src/utils/jalali';
 import { tehranJalaliOf } from '../tehran-time';
 import type { CareerSettings, PortalLang, PublicCareersPage, PublicJobDetail, PublicJobSummary } from '../../src/types/careers';
 import { publicProfileOf } from '../org-profile';
@@ -32,6 +32,25 @@ import { mergeApplicantIdentity, type FormIdentity } from '../applicant';
 import { mailBrandOf } from '../mail-brand';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+// Keep phone-only application retries in the same job from becoming new
+// records just because the user changes between Persian and +98 notation.
+const mobileOf = (value: string) => {
+  const digits = toEnglishDigits(value).replace(/[^0-9]/g, '').replace(/^(?:0098|98)(?=9[0-9]{9}$)/, '0');
+  return /^0?9[0-9]{9}$/.test(digits) ? `0${digits.slice(-10)}` : '';
+};
+
+const APPLICATION_STORE_ERROR = 'ثبت قطعی درخواست هنوز تأیید نشد. اطلاعات فرم را نگه دارید و کمی بعد با همان مشخصات دوباره تلاش کنید.';
+const APPLICATION_SAVE_MS = 15_000;
+async function waitForApplicationStore(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout>;
+  const hardDeadline = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), APPLICATION_SAVE_MS); });
+  try {
+    return await Promise.race([db.flushSave(APPLICATION_SAVE_MS), hardDeadline]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
 const RESERVED_SLUGS = new Set([
   'api',
   'app',
@@ -441,6 +460,7 @@ async function screenApplication(
 
 export function careerPublicRoutes() {
   const r = express.Router();
+  const applying = new Set<string>();
 
   r.get(
     '/careers/:slug',
@@ -513,7 +533,7 @@ export function careerPublicRoutes() {
 
       const name = str(req.body?.name, 120);
       const email = str(req.body?.email, 160).toLowerCase();
-      const phone = str(req.body?.phone, 40);
+      const phone = mobileOf(str(req.body?.phone, 40));
       const city = str(req.body?.city, 80);
       const message = str(req.body?.message, 2000);
       const fileName = str(req.body?.fileName, 200);
@@ -524,7 +544,7 @@ export function careerPublicRoutes() {
       const heardFrom = str(req.body?.heardFrom, 60);
 
       if (name.length < 3) return res.status(400).json({ error: 'نام و نام خانوادگی را کامل بنویسید.' });
-      if (!EMAIL_RE.test(email) && !/^0?9\d{9}$/.test(phone.replace(/[^\d]/g, ''))) {
+      if (!EMAIL_RE.test(email) && !phone) {
         return res.status(400).json({ error: 'برای تماس با شما، یک ایمیل یا شمارهٔ موبایل معتبر لازم است.' });
       }
       if (email && !EMAIL_RE.test(email)) return res.status(400).json({ error: 'ایمیل وارد‌شده معتبر نیست.' });
@@ -537,138 +557,159 @@ export function careerPublicRoutes() {
         return res.status(413).json({ error: `حجم فایل بیش از ${toPersianDigits(maxMb)} مگابایت است.` });
       }
 
-      // The same person applying twice to one opening is told so, not duplicated.
-      const existing = db
-        .listOrgResumes(org.id, job.id)
-        .find((r) => email && r.contact?.email && r.contact.email.toLowerCase() === email);
-      if (existing) {
-        return res.json({
-          applicationId: existing.id,
-          message: 'درخواست شما قبلاً برای این فرصت شغلی ثبت شده است و در حال بررسی است.',
-        });
+      const identity = JSON.stringify([org.id, job.id, email || phone]);
+      if (applying.has(identity)) {
+        return res.status(409).json({ error: 'درخواست شما هنوز در حال ثبت است؛ کمی صبر کنید.', code: 'APPLICATION_PENDING' });
       }
-
-      // A code that really belongs to a member is a referral; a random string
-      // the candidate typed is just what they typed (still kept as `heardFrom`).
-      const referrer = ref ? memberByCode(org.id, ref) : null;
-
-      noteAttempt(ip);
-      let record: ResumeRecord;
+      applying.add(identity);
       try {
-        record = await db.saveEvaluation({
-          job,
-          uploadedBy: null,
-          fileName: fileName || `application-${name.replace(/\s+/g, '-').slice(0, 40)}.txt`,
-          extractedText: text,
-          unjudgeableReason: null,
-          fileBase64,
-          source: {
-            kind: referrer ? 'referral' : 'careers',
-            profileUrl: '',
-            headline: message || 'درخواست از پورتال شغلی',
-            company: null,
-            location: city,
-            openToWork: true,
-            searchId: null,
-            referrer: referrer?.name || null,
-            heardFrom: heardFrom || null,
-          },
-          errorMessage: 'رزومه دریافت شد؛ بررسی خودکار در حال انجام است.',
-        });
-      } catch {
-        return res.status(409).json({ error: 'این فرصت شغلی در همین لحظه بسته شد؛ صفحه را تازه کنید.' });
-      }
-
-      // «برابری فرصت‌ها» — voluntary, aggregate-only, and only while enabled.
-      // It is stored apart from the screening outcome and never returned to a
-      // member; `withoutEeo` strips it from every candidate payload.
-      if (eeoConfigOf(org).enabled) record.eeo = readEeoInput(req.body?.eeo);
-
-      // «کدام نسخهٔ سند شغلی» — the number the candidate could have read at the
-      // moment of applying. Stored as a number; the text stays on the job.
-      const docVersions = job.roleDoc?.versions || [];
-      record.roleDocVersionAtApply = docVersions.length ? docVersions[docVersions.length - 1].n : null;
-
-      // Statement from the form — authoritative for how to reach the person.
-      record.candidateName = name;
-      record.contact = { email: email || null, phone: phone || null, city: city || null };
-      db.scheduleSave();
-      if (message) record.extractedText = `${record.extractedText}\n\n— یادداشت کارجو:\n${message}`.slice(0, 22000);
-
-      // Screening runs after the answer: the candidate never waits on an AI call.
-      // Hand the typed identity to screening: the evaluation overwrites the whole
-    // identity block, so it has to be put back afterwards — see server/applicant.ts.
-    const formIdentity: FormIdentity = { name, email, phone, city };
-    void screenApplication(org, job, record, fileBase64, formIdentity);
-
-      // Confirmation e-mail, only from a mailbox that is really connected.
-      let emailed = false;
-      const secrets = db.resolveOrgSecrets(org.id);
-      if (email && isEmailConfigured(secrets)) {
-        const stamp = new Date();
-        const bodyText = [
-          `${name} عزیز،`,
-          '',
-          `درخواست شما برای «${job.roleTitle}» در ${org.name} ثبت شد.`,
-          'رزومهٔ شما بررسی می‌شود و اگر با نیازهای این نقش هم‌خوان باشد، برای هماهنگی مصاحبه با شما تماس می‌گیریم.',
-          '',
-          'با احترام',
-          org.messageSignature,
-        ].join('\n');
-        const row: db.SentEmailRow = {
-          id: db.uid('mail'),
-          orgId: org.id,
-          to: email,
-          subject: `دریافت درخواست — ${job.roleTitle}`,
-          body: bodyText,
-          resumeId: record.id,
-          candidateName: name,
-          jobId: job.id,
-          status: 'sent',
-          error: null,
-          sentAtISO: stamp.toISOString(),
-          sentAtJalali: formatJalaliDate(tehranJalaliOf(stamp), true),
-          sentByName: 'پورتال شغلی',
-          attachments: [],
-        };
-        try {
-          await sendMail(secrets.email!, { to: email, subject: row.subject, text: bodyText, brand: mailBrandOf(org) });
-          emailed = true;
-          db.saveEmail(row);
-        } catch (err: any) {
-          db.saveEmail({ ...row, status: 'failed', error: friendlySmtpError(err) });
-        }
-      }
-
-      // A real member code of an enabled program becomes a tracked referral;
-      // anything else is ignored (the answer to «چطور آشنا شدید؟» still stands).
-      if (ref) {
-        const tracked = recordReferral({
-          orgId: org.id,
-          jobId: job.id,
-          jobTitle: job.roleTitle,
-          resumeId: record.id,
-          candidateName: name,
-          code: ref,
-          heardFrom: heardFrom || null,
-        });
-        if (tracked) {
-          db.logActivity(org.id, null, 'sourcing.imported', `«${name}» با معرفی «${tracked.referrerName}» درخواست داد`, {
-            jobId: job.id,
-            resumeId: record.id,
+        // A retry can see a record still in memory after a storage interruption;
+        // it must not receive the receipt until that record reaches storage.
+        const existing = db.listOrgResumes(org.id, job.id).find((row) =>
+          email ? row.contact?.email?.toLowerCase() === email : mobileOf(row.contact?.phone || '') === phone
+        );
+        if (existing) {
+          if (!(await waitForApplicationStore())) {
+            return res.status(503).json({ error: APPLICATION_STORE_ERROR, code: 'APPLICATION_STORAGE_PENDING' });
+          }
+          return res.json({
+            // A public caller supplied contact details, not proof of identity.
+            // Never disclose a previously stored identifier or prior status.
+            applicationId: '',
+            message: 'درخواست شما ثبت شد و در صف بررسی قرار گرفت.',
           });
         }
+
+        // A code that really belongs to a member is a referral; a random string
+        // the candidate typed is just what they typed (still kept as `heardFrom`).
+        const referrer = ref ? memberByCode(org.id, ref) : null;
+
+        noteAttempt(ip);
+        let record: ResumeRecord;
+        try {
+          record = await db.saveEvaluation({
+            job,
+            uploadedBy: null,
+            fileName: fileName || `application-${name.replace(/\s+/g, '-').slice(0, 40)}.txt`,
+            extractedText: text,
+            unjudgeableReason: null,
+            fileBase64,
+            requireOriginalFile: Boolean(fileBase64),
+            source: {
+              kind: referrer ? 'referral' : 'careers',
+              profileUrl: '',
+              headline: message || 'درخواست از پورتال شغلی',
+              company: null,
+              location: city,
+              openToWork: true,
+              searchId: null,
+              referrer: referrer?.name || null,
+              heardFrom: heardFrom || null,
+            },
+            errorMessage: 'رزومه دریافت شد؛ بررسی خودکار در حال انجام است.',
+          });
+        } catch (error) {
+          if (error instanceof db.JobGoneError) {
+            return res.status(409).json({ error: 'این فرصت شغلی در همین لحظه بسته شد؛ صفحه را تازه کنید.' });
+          }
+          return res.status(503).json({ error: APPLICATION_STORE_ERROR, code: 'APPLICATION_STORAGE_PENDING' });
+        }
+
+        // «برابری فرصت‌ها» — voluntary, aggregate-only, and only while enabled.
+        // It is stored apart from the screening outcome and never returned to a
+        // member; `withoutEeo` strips it from every candidate payload.
+        if (eeoConfigOf(org).enabled) record.eeo = readEeoInput(req.body?.eeo);
+
+        // «کدام نسخهٔ سند شغلی» — the number the candidate could have read at the
+        // moment of applying. Stored as a number; the text stays on the job.
+        const docVersions = job.roleDoc?.versions || [];
+        record.roleDocVersionAtApply = docVersions.length ? docVersions[docVersions.length - 1].n : null;
+
+        // Statement from the form — authoritative for how to reach the person.
+        record.candidateName = name;
+        record.contact = { email: email || null, phone: phone || null, city: city || null };
+        if (message) record.extractedText = `${record.extractedText}\n\n— یادداشت کارجو:\n${message}`.slice(0, 22000);
+
+        // A real member code of an enabled program becomes a tracked referral;
+        // anything else is ignored (the answer to «چطور آشنا شدید؟» still stands).
+        if (ref) {
+          const tracked = recordReferral({
+            orgId: org.id,
+            jobId: job.id,
+            jobTitle: job.roleTitle,
+            resumeId: record.id,
+            candidateName: name,
+            code: ref,
+            heardFrom: heardFrom || null,
+          });
+          if (tracked) {
+            db.logActivity(org.id, null, 'sourcing.imported', `«${name}» با معرفی «${tracked.referrerName}» درخواست داد`, {
+              jobId: job.id,
+              resumeId: record.id,
+            });
+          }
+        }
+        db.logActivity(org.id, null, 'sourcing.imported', `درخواست تازه از پورتال شغلی: «${name}» برای «${job.roleTitle}»`, {
+          jobId: job.id,
+          resumeId: record.id,
+        });
+        db.scheduleSave();
+        if (!(await waitForApplicationStore())) {
+          return res.status(503).json({ error: APPLICATION_STORE_ERROR, code: 'APPLICATION_STORAGE_PENDING' });
+        }
+
+        // External work is not started before the authoritative record is stored.
+        const formIdentity: FormIdentity = { name, email, phone, city };
+        void screenApplication(org, job, record, fileBase64, formIdentity);
+
+        // Confirmation e-mail, only from a mailbox that is really connected.
+        let emailed = false;
+        const secrets = db.resolveOrgSecrets(org.id);
+        if (email && isEmailConfigured(secrets)) {
+          const stamp = new Date();
+          const bodyText = [
+            `${name} عزیز،`,
+            '',
+            `درخواست شما برای «${job.roleTitle}» در ${org.name} ثبت شد.`,
+            'رزومهٔ شما بررسی می‌شود و اگر با نیازهای این نقش هم‌خوان باشد، برای هماهنگی مصاحبه با شما تماس می‌گیریم.',
+            '',
+            'با احترام',
+            org.messageSignature,
+          ].join('\n');
+          const row: db.SentEmailRow = {
+            id: db.uid('mail'),
+            orgId: org.id,
+            to: email,
+            subject: `دریافت درخواست — ${job.roleTitle}`,
+            body: bodyText,
+            resumeId: record.id,
+            candidateName: name,
+            jobId: job.id,
+            status: 'sent',
+            error: null,
+            sentAtISO: stamp.toISOString(),
+            sentAtJalali: formatJalaliDate(tehranJalaliOf(stamp), true),
+            sentByName: 'پورتال شغلی',
+            attachments: [],
+          };
+          try {
+            await sendMail(secrets.email!, { to: email, subject: row.subject, text: bodyText, brand: mailBrandOf(org) });
+            emailed = true;
+            db.saveEmail(row);
+          } catch (err: any) {
+            db.saveEmail({ ...row, status: 'failed', error: friendlySmtpError(err) });
+          }
+        }
+
+        return res.json({
+          applicationId: record.id,
+          message: emailed
+            ? 'درخواست شما ثبت شد و یک ایمیل تأیید برایتان فرستادیم.'
+            : 'درخواست شما ثبت شد و در صف بررسی قرار گرفت.',
+        });
+      } finally {
+        applying.delete(identity);
       }
-      db.logActivity(org.id, null, 'sourcing.imported', `درخواست تازه از پورتال شغلی: «${name}» برای «${job.roleTitle}»`, {
-        jobId: job.id,
-        resumeId: record.id,
-      });
-      return res.json({
-        applicationId: record.id,
-        message: emailed
-          ? 'درخواست شما ثبت شد و یک ایمیل تأیید برایتان فرستادیم.'
-          : 'درخواست شما ثبت شد و در صف بررسی قرار گرفت.',
-      });
     })
   );
 

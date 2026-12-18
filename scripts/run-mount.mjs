@@ -40,7 +40,18 @@ window.matchMedia = (q) => ({ matches: /min-width:\s*1280px/.test(q), media: q, 
 if (!window.AbortController) window.AbortController = globalThis.AbortController;
 
 const nodeFetch = globalThis.fetch;
-globalThis.fetch = (input, init) => nodeFetch(typeof input === 'string' && input.startsWith('/') ? SERVER + input : input, init);
+let fakePilotStatus = false;
+const pilotRequests = [];
+globalThis.fetch = (input, init) => {
+  if (fakePilotStatus && input === '/api/sourcing/status') {
+    return Promise.resolve(Response.json({ sourcing: { configured: true, providerKind: 'apify', providerLabel: 'Apify fixture' } }));
+  }
+  if (fakePilotStatus && input === '/api/sourcing/searches' && init?.method === 'POST') {
+    pilotRequests.push(JSON.parse(init.body));
+    return Promise.resolve(Response.json({ error: 'سقف هزینهٔ آزمایشی تأیید نشد.', code: 'APIFY_PILOT_CAP_UNVERIFIED' }, { status: 409 }));
+  }
+  return nodeFetch(typeof input === 'string' && input.startsWith('/') ? SERVER + input : input, init);
+};
 window.fetch = globalThis.fetch;
 
 let bootHidden = false;
@@ -115,6 +126,22 @@ assert(
 // The file path works with no provider at all, so it must always be on the page.
 assert(text().includes('فهرستی از قبل دارید؟'), 'the CSV import card is available without any provider');
 assert(text().includes('انتخاب فایل CSV') && text().includes('ساخت فهرست و غربال'), 'the CSV card offers choosing a file and building the list');
+// The production sourcing component must pass the selected amount, not rely on the button label.
+if (text().includes('در این نصب فعال نیست')) assert(!text().includes('اجرای آزمایشی با سقف ۱ دلار'), 'an unconfigured provider does not offer a paid pilot');
+navigate('/app/settings/ai');
+await waitFor(() => text().includes('وضعیت هوش مصنوعی'));
+fakePilotStatus = true;
+navigate(`/app/sourcing?job=${hr.id}`);
+assert(await waitFor(() => text().includes('اجرای آزمایشی با سقف ۱ دلار')), 'the Apify provider exposes the optional pilot toggle');
+const pilotToggle = Array.from(window.document.querySelectorAll('label')).find((el) => el.textContent.includes('اجرای آزمایشی با سقف ۱ دلار'))?.querySelector('input');
+assert(pilotToggle && !pilotToggle.checked && pilotRequests.length === 0, 'the pilot is off and has not run before user action');
+pilotToggle?.click();
+const pilotButton = () => Array.from(window.document.querySelectorAll('button')).find((el) => el.textContent.includes('اجرای تست محدود'));
+assert(await waitFor(() => pilotButton() && !pilotButton().disabled), 'selecting the pilot changes the explicit run action');
+pilotButton()?.click();
+assert(await waitFor(() => text().includes('سقف هزینهٔ آزمایشی تأیید نشد.')), 'the browser reports the blocked pilot without a success claim');
+assert(pilotRequests.length === 1 && pilotRequests[0].apifyPilotCapUsd === 1 && pilotRequests[0].jobId === hr.id, 'the reviewed job and exact cap are sent in one request');
+fakePilotStatus = false;
 
 // 8. Settings › connections (e-mail + calendar)
 navigate('/app/settings/integrations');

@@ -366,6 +366,8 @@ export interface ResumeSource {
   heardFrom?: string | null;
 }
 
+export type ResumeExportBoard = 'jobvision' | 'jobinja' | 'other';
+
 export interface ResumeRecord {
   id: string;
   jobId: string;
@@ -388,6 +390,8 @@ export interface ResumeRecord {
   roleDocVersionAtApply?: number | null;
   /** Present when the candidate was added from a sourcing search. */
   source?: ResumeSource | null;
+  /** A manually selected export file; not proof of a job-board connection. */
+  exportImport?: { board: ResumeExportBoard; requestId: string };
   unjudgeableReason: string | null;
   errorMessage: string | null;
 

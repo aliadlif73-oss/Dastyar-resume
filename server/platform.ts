@@ -1217,6 +1217,8 @@ export function saveSharedSms(input: SharedSmsInput, actor: string): void {
   } catch (err: any) {
     throw new PlatformInputError(err?.message || 'تنظیمات پیامک معتبر نیست.', 'sender');
   }
+  // Meli Payamak is a workspace-owned connection, not a platform fallback.
+  if (prepared.provider === 'melipayamak') throw new PlatformInputError('ملی‌پیامک را در تنظیمات همان سازمان وصل کنید.', 'provider');
   const now = new Date().toISOString();
   const next: StoredSharedSms = {
     provider: prepared.provider,

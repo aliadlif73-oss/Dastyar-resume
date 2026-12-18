@@ -20,7 +20,7 @@ import crypto from 'crypto';
 import * as db from './db';
 import { formatJalaliDate } from '../src/utils/jalali';
 import { tehranJalaliOf } from './tehran-time';
-import { iceServersFor, relayNote, turnStatus } from './turn';
+import { roomIceFor } from './turn';
 import type { PublicRoom, RoomPoll, RoomPresence, RoomRole, RoomSignal, SignalKind } from '../src/types/room';
 
 export class RoomError extends Error {
@@ -183,6 +183,7 @@ export function closeRoom(orgId: string, id: string, actor: { id: string; name: 
 /** The candidate's page: everything they may know, and nothing else. */
 export function publicRoomOf(row: db.InterviewRoomRow): PublicRoom {
   const org = db.getOrg(row.orgId);
+  const ice = roomIceFor(row.orgId, 'candidate');
   return {
     orgName: org?.name || 'سازمان',
     title: row.title,
@@ -192,11 +193,10 @@ export function publicRoomOf(row: db.InterviewRoomRow): PublicRoom {
     status: row.status,
     scheduledStartJalali: row.scheduledStartJalali,
     expiresAtJalali: row.expiresAtJalali,
-    // The candidate gets ephemeral credentials too; a relay never sees a
-    // permanent secret in a page that a stranger opened.
-    iceServers: iceServersFor(row.orgId, 'candidate'),
-    relayConfigured: turnStatus(row.orgId).configured,
-    relayNote: relayNote(org),
+    iceServers: ice.servers,
+    relayConfigured: ice.relayConfigured,
+    relaySource: ice.relaySource,
+    relayNote: ice.note,
   };
 }
 

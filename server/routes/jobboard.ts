@@ -10,9 +10,9 @@ import express from 'express';
 import { actorOf, ctxOf } from '../auth';
 import { blockedByJob } from '../job-access';
 import * as db from '../db';
-import { boardIdOf, kitFor, publicationsView, recordPublication, updatePublication } from '../jobboard';
+import { boardIdOf, dryRunPublication, kitFor, publicationsView, recordPublication, updatePublication } from '../jobboard';
 import { careerOriginOf } from './careers';
-import { JOB_BOARDS } from '../../src/types/jobboard';
+import { JOB_BOARDS, type PublicationApplyMode } from '../../src/types/jobboard';
 import { h, str } from './util';
 
 function resolveJob(req: express.Request, res: express.Response) {
@@ -24,6 +24,10 @@ function resolveJob(req: express.Request, res: express.Response) {
   }
   if (blockedByJob(req, res, job)) return null;
   return job;
+}
+
+function applyModeOf(value: unknown): PublicationApplyMode | null {
+  return value === 'board' || value === 'hovida' ? value : null;
 }
 
 export function jobBoardRoutes() {
@@ -54,7 +58,33 @@ export function jobBoardRoutes() {
       if (!job) return;
       const board = boardIdOf(req.query.board);
       if (!board) return res.status(400).json({ error: 'جاب‌بورد را انتخاب کنید.', code: 'BAD_BOARD' });
-      res.json({ kit: kitFor(ctxOf(req).org, job, board, careerOriginOf(req)) });
+      const applyMode = req.query.applyMode === undefined ? 'hovida' : applyModeOf(req.query.applyMode);
+      if (!applyMode) return res.status(400).json({ error: 'مسیر دریافت درخواست را انتخاب کنید.', code: 'BAD_APPLY_MODE' });
+      res.set('Cache-Control', 'no-store').json({ kit: kitFor(ctxOf(req).org, job, board, careerOriginOf(req), applyMode) });
+    })
+  );
+
+  // Rehearsal: exact local form payload and receipt, without contacting any board.
+  r.post(
+    '/jobs/:id/publication-rehearsal',
+    h(async (req, res) => {
+      const job = resolveJob(req, res);
+      if (!job) return;
+      const board = boardIdOf(req.body?.board);
+      const applyMode = applyModeOf(req.body?.applyMode);
+      if (!board || !applyMode) {
+        return res.status(400).json({ error: 'جاب‌بورد و مسیر دریافت درخواست را انتخاب کنید.', code: 'BAD_PUBLICATION_DESTINATION' });
+      }
+      if (job.status !== 'open') {
+        return res.status(409).json({ error: 'فقط فرصت شغلی باز را می‌توان آزمایش کرد.', code: 'JOB_NOT_OPEN' });
+      }
+      try {
+        const kit = kitFor(ctxOf(req).org, job, board, careerOriginOf(req), applyMode);
+        const receipt = dryRunPublication(kit, req.body?.draftVersion);
+        res.set('Cache-Control', 'no-store').json({ receipt });
+      } catch (err: any) {
+        res.status(err?.status || 400).json({ error: err?.message || 'آزمون انتشار ممکن نشد.', code: err?.code });
+      }
     })
   );
 

@@ -67,6 +67,7 @@ export default function Sourcing() {
   const [prompt, setPrompt] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
   const [openToWorkOnly, setOpenToWorkOnly] = useState(true);
+  const [apifyPilot, setApifyPilot] = useState(false);
   const [brief, setBrief] = useState<SourcingBrief | null>(null);
   const [briefing, setBriefing] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -202,6 +203,7 @@ export default function Sourcing() {
         roleTitle,
         openToWorkOnly,
         brief: brief || undefined,
+        ...(apifyPilot ? { apifyPilotCapUsd: 1 } : {}),
       });
       setSearch(found);
       setBrief(found.brief);
@@ -429,12 +431,20 @@ export default function Sourcing() {
                 label="فقط افراد Open to work"
                 description="از سرویس جست‌وجو می‌خواهیم فقط پروفایل‌هایی را برگرداند که وضعیت آمادهٔ همکاری دارند."
               />
+              {sourcing?.providerKind === 'apify' && (
+                <Switch
+                  checked={apifyPilot}
+                  onChange={setApifyPilot}
+                  label="اجرای آزمایشی با سقف ۱ دلار"
+                  description="فقط برای همین اجرا. اگر اپافی سقف را پشتیبانی نکند، جست‌وجو شروع نمی‌شود. سقف روزانهٔ سامانه تغییر نمی‌کند."
+                />
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="secondary" icon={Sparkles} onClick={makeBrief} loading={briefing} disabled={!departmentId}>
                   ساخت شرایط جست‌وجو
                 </Button>
                 <Button icon={Search} onClick={runSearch} loading={searching} disabled={!departmentId || searching || sourcing?.usage?.remaining === 0}>
-                  جست‌وجو در LinkedIn
+                  {apifyPilot ? 'اجرای تست محدود' : 'جست‌وجو در LinkedIn'}
                 </Button>
                 {brief && <span className="text-[12px] text-ink-3">{brief.engine === 'ai' ? 'شرایط ساخته‌شده با هوش مصنوعی' : 'شرایط ساده (بدون هوش مصنوعی)'}</span>}
               </div>

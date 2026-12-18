@@ -27,6 +27,7 @@ import {
   profileToResumeText,
   sourcingStatus,
   startSearch,
+  validateApifyPilotCapUsd,
 } from '../linkedin';
 import { EMAIL_HOURLY_LIMIT, noteEmailSend, withinEmailLimit } from '../email-rate';
 import { friendlySmsError, isSmsConfigured, normalizeIranMobile, prepareSmsSettings, sendSms, smsStatus, verifySms } from '../sms';
@@ -101,8 +102,8 @@ function publicInterview(row: db.InterviewRecordRow) {
 }
 
 /**
- * The mailbox that actually sends: the workspace's own, else the deployment-wide
- * one from /admin. The settings form keeps editing the workspace's own entry —
+ * The mailbox that actually sends: the workspace's own, or an explicitly
+ * enabled deployment-wide account. The form only edits the workspace's own entry —
  * this helper is only for sending and testing.
  */
 function emailSettingsOrThrow(orgId: string) {
@@ -120,6 +121,7 @@ function emailStatusFor(orgId: string) {
     active: isEmailConfigured(effective),
     source: own.email ? ('workspace' as const) : effective.email?.source ?? null,
     effectiveFromAddress: effective.email?.fromAddress ?? null,
+    allowSharedEmail: own.allowSharedEmail === true,
   };
 }
 
@@ -236,7 +238,7 @@ export function integrationRoutes(): express.Router {
 
   // -------------------------------------------------- «پیامک سازمان» ----
   // In Iran e-mail alone loses candidates: the workspace brings its own gateway
-  // (Kavenegar / sms.ir) and HOVIDA only ever sends from that line.
+  // (Kavenegar / sms.ir / Meli Payamak). Shared paths are handled separately.
   r.put(
     '/integrations/sms',
     requireRole('admin'),
@@ -249,6 +251,7 @@ export function integrationRoutes(): express.Router {
           {
             provider: (str(req.body?.provider, 20) || 'kavenegar') as any,
             apiKey: typeof req.body?.apiKey === 'string' ? req.body.apiKey : '',
+            username: str(req.body?.username, 128),
             sender: str(req.body?.sender, 40),
           },
           previous
@@ -335,7 +338,8 @@ export function integrationRoutes(): express.Router {
         sentByName: user.name,
       };
       try {
-        await sendSms(settings, { to, text });
+        const accepted = await sendSms(settings, { to, text });
+        row.providerMessageId = accepted.messageId;
       } catch (err: any) {
         db.saveSms({ ...row, status: 'failed', error: friendlySmsError(err, 0) });
         const status = err?.code === 'SMS_NOT_CONFIGURED' ? 409 : 502;
@@ -423,7 +427,8 @@ export function integrationRoutes(): express.Router {
     requireRole('admin'),
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
-      const previous = db.getOrgSecrets(org.id).email;
+      const before = db.getOrgSecrets(org.id);
+      const previous = before.email;
       let prepared;
       try {
         prepared = prepareEmailSettings(
@@ -451,6 +456,10 @@ export function integrationRoutes(): express.Router {
         return res.status(400).json({
           error: `اتصال به سرور ایمیل برقرار نشد: ${check.error}`,
         });
+      }
+      const current = db.getOrgSecrets(org.id);
+      if (current.email !== previous || current.allowSharedEmail !== before.allowSharedEmail) {
+        return res.status(409).json({ error: 'تنظیمات ایمیل در حین آزمون تغییر کرد؛ دوباره تلاش کنید.', code: 'EMAIL_SETTINGS_CHANGED' });
       }
       db.patchOrgSecrets(org.id, { email: prepared });
       db.logActivity(org.id, actorOf(req) || { id: user.id, name: user.name }, 'settings.changed', 'ایمیل سازمان را متصل کرد');
@@ -500,11 +509,20 @@ export function integrationRoutes(): express.Router {
     res.json({ turn: status });
   });
 
+  r.put('/integrations/email/fallback', requireRole('admin'), (req, res) => {
+    const { org } = ctxOf(req);
+    const enabled = req.body?.enabled;
+    if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'وضعیت استفاده از صندوق مشترک باید روشن یا خاموش باشد.' });
+    db.patchOrgSecrets(org.id, { allowSharedEmail: enabled });
+    db.logActivity(org.id, actorOf(req), 'settings.changed', enabled ? 'استفاده از صندوق مشترک ایمیل را مجاز کرد' : 'استفاده از صندوق مشترک ایمیل را غیرفعال کرد');
+    res.json({ email: emailStatusFor(org.id) });
+  });
+
   r.delete('/integrations/email', requireRole('admin'), (req, res) => {
     const { org } = ctxOf(req);
-    const secrets = db.getOrgSecrets(org.id);
-    delete secrets.email;
-    db.patchOrgSecrets(org.id, { email: undefined });
+    // Disconnect stops sending, including already queued reminders, until the
+    // organization either reconnects or grants separate fallback consent again.
+    db.patchOrgSecrets(org.id, { email: undefined, allowSharedEmail: false });
     db.logActivity(org.id, actorOf(req), 'settings.changed', 'اتصال ایمیل سازمان را قطع کرد');
     res.json({ email: emailStatusFor(org.id) });
   });
@@ -515,14 +533,23 @@ export function integrationRoutes(): express.Router {
     h(async (req, res) => {
       const { org } = ctxOf(req);
       const own = db.getOrgSecrets(org.id).email;
-      const settings = emailSettingsOrThrow(org.id);
+      let settings;
+      try {
+        settings = emailSettingsOrThrow(org.id);
+      } catch (err) {
+        if (err instanceof EmailNotConfiguredError) return res.status(409).json({ error: err.message, code: err.code });
+        throw err;
+      }
       const check = await verifyEmail(settings);
-      if (own) {
+      // A probe that finishes after Disconnect must never restore old credentials.
+      if (own && db.getOrgSecrets(org.id).email === own) {
         db.patchOrgSecrets(org.id, {
           email: { ...own, lastTestAtISO: new Date().toISOString(), lastTestOk: check.ok, lastError: check.error },
         });
       }
-      res.status(check.ok ? 200 : 400).json({ ok: check.ok, error: check.error });
+      res.status(check.ok ? 200 : 400).json({
+        ...check, scope: 'connection', source: settings.source ?? 'workspace', fromAddress: settings.fromAddress,
+      });
     })
   );
 
@@ -1015,6 +1042,13 @@ export function integrationRoutes(): express.Router {
     '/sourcing/searches',
     h(async (req, res) => {
       const { org, user } = ctxOf(req);
+      let apifyPilotCapUsd: number | undefined;
+      try {
+        apifyPilotCapUsd = validateApifyPilotCapUsd(req.body?.apifyPilotCapUsd);
+      } catch (error) {
+        if (!(error instanceof SourcingRequestError)) throw error;
+        return res.status(error.status).json({ error: error.message, code: error.code });
+      }
       const departmentId = str(req.body?.departmentId, 80);
       const department = org.departments.find((d) => d.id === departmentId);
       if (!department) return res.status(400).json({ error: 'دپارتمان را انتخاب کنید.' });
@@ -1088,7 +1122,7 @@ export function integrationRoutes(): express.Router {
       db.saveSearch(row);
 
       try {
-        const started = await startSearch(brief, { limit: Math.min(MAX_RESULTS, Math.max(1, Number(req.body?.limit) || 25)) });
+        const started = await startSearch(brief, { limit: Math.min(MAX_RESULTS, Math.max(1, Number(req.body?.limit) || 25)), apifyPilotCapUsd });
         if (started.state === 'pending') {
           // Asynchronous provider (Apify): answer now, finish on the next read.
           row.providerJob = started.job;
@@ -1096,7 +1130,9 @@ export function integrationRoutes(): express.Router {
           // The bill is shown up front, not after the fact.
           row.message =
             'جست‌وجو در سرویس شروع شد و در حال انجام است؛ نتیجه به‌محض آماده شدن همین‌جا می‌آید. ' +
-            `${apifyCostLine(started.job.fetchLimit)}.`;
+            (started.job.apifyPilotCapUsd === undefined
+              ? `${apifyCostLine(started.job.fetchLimit)}.`
+              : 'اپافی سقف همین اجرا را تأیید کرده است.');
           db.saveSearch(row);
           db.logActivity(org.id, actorOf(req), 'sourcing.search', `جست‌وجوی «${brief.roleTitle}» در سرویس را شروع کرد`, { jobId: job?.id });
           return res.status(202).json({ search: publicSearch(row) });
@@ -1120,6 +1156,9 @@ export function integrationRoutes(): express.Router {
         row.status = 'error';
         row.message = message;
         db.saveSearch(row);
+        if (err instanceof SourcingRequestError && err.code.startsWith('APIFY_PILOT_')) {
+          return res.status(err.status).json({ error: message, code: err.code, search: publicSearch(row) });
+        }
         return res.status(502).json({ error: message, search: publicSearch(row) });
       }
       db.saveSearch(row);

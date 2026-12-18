@@ -55,4 +55,6 @@ export interface PublicSchedulingLink {
   slots: { startsAtISO: string; date: string; time: string; taken: boolean }[];
   status: 'open' | 'booked' | 'cancelled';
   bookedAtJalali: string | null;
+  /** A provider accepted the invite, not proof it reached the inbox. */
+  inviteStatus: 'submitted' | 'unconfirmed' | null;
 }

@@ -35,9 +35,10 @@ export class SourcingNotConfiguredError extends Error {
 export class SourcingRequestError extends Error {
   code = 'SOURCING_FAILED';
   status: number;
-  constructor(message: string, status = 502) {
+  constructor(message: string, status = 502, code = 'SOURCING_FAILED') {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -65,6 +66,7 @@ export function sourcingStatus(configuredOverride?: boolean): SourcingStatusPubl
   return {
     configured,
     providerLabel: cfg?.label || 'LinkedIn',
+    providerKind: cfg?.kind ?? null,
     endpointHost: cfg ? safeHost(cfg.endpoint) : null,
     setupHint: configured
       ? 'جست‌وجوی افراد بر اساس مجوز سازمان شما در سرویس لینکدین انجام می‌شود.'
@@ -236,6 +238,8 @@ export interface SearchOptions {
   limit?: number;
   cursor?: string | null;
   signal?: AbortSignal;
+  /** Optional, per-run maximum for one explicitly requested Apify pilot. */
+  apifyPilotCapUsd?: number;
 }
 
 export interface SearchResponse {
@@ -261,6 +265,7 @@ export interface ApifyJob {
   /** Profiles requested from the provider (more than shown, «open to work» is filtered here). */
   fetchLimit: number;
   openToWorkOnly: boolean;
+  apifyPilotCapUsd?: number;
 }
 
 export type JobState =
@@ -343,15 +348,94 @@ async function apifyFetch(url: string, init: RequestInit = {}): Promise<any> {
   }
 }
 
+const APIFY_PILOT_TIMEOUT_SECS = 60;
+const APIFY_OFFICIAL_ENDPOINT = 'https://api.apify.com/v2';
+
+export function validateApifyPilotCapUsd(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.01 || value > 1 || Math.abs(value * 100 - Math.round(value * 100)) > 1e-8) {
+    throw new SourcingRequestError('سقف هر اجرای آزمایشی اپافی باید بین یک سنت و یک دلار باشد.', 400, 'APIFY_PILOT_CAP_INVALID');
+  }
+  return value;
+}
+
+function pilotBlocked(): SourcingRequestError {
+  return new SourcingRequestError('سقف هزینهٔ این اجرا در اپافی تأیید نشد؛ جست‌وجو شروع نشد.', 409, 'APIFY_PILOT_CAP_UNVERIFIED');
+}
+
+/** A documented event ceiling is not an all-in guarantee when the caller can
+ * also incur compute/platform charges. Treat missing metadata as unsupported.
+ * https://docs.apify.com/api/v2/actor-get
+ * https://docs.apify.com/actors/monetize/pay-per-event#pass-platform-usage-costs-on-to-users
+ */
+async function verifyApifyPilot(cfg: ProviderConfig, actor: string, cap: number): Promise<string> {
+  const base = cfg.endpoint.replace(/\/$/, '');
+  const loopbackFixture = process.env.APIFY_PILOT_LOOPBACK_TEST === '1' && /^http:\/\/127\.0\.0\.1:\d+\/v2$/.test(base);
+  if ((base !== APIFY_OFFICIAL_ENDPOINT && !loopbackFixture) || !/^[\w-]+(?:~[\w-]+)?$/.test(actor)) throw pilotBlocked();
+  const policy = { redirect: 'error' as const, headers: { Authorization: `Bearer ${cfg.token}` } };
+  let owner: any;
+  let info: any;
+  try {
+    [owner, info] = await Promise.all([
+      apifyFetch(`${base}/users/me`, policy).then((body) => body?.data),
+      apifyFetch(`${base}/actors/${encodeURIComponent(actor)}`, policy).then((body) => body?.data),
+    ]);
+  } catch {
+    throw pilotBlocked();
+  }
+  if (typeof owner?.id !== 'string' || !owner.id || typeof info?.id !== 'string' || !/^[\w-]+$/.test(info.id) ||
+    typeof info.userId !== 'string' || !info.userId || info.userId === owner.id || info.isPublic !== true ||
+    info.actorStandby?.isEnabled === true || !Array.isArray(info.pricingInfos) || !info.pricingInfos.length) throw pilotBlocked();
+  const now = Date.now();
+  const prices = info.pricingInfos.map((price: any) => ({ price, at: Date.parse(price?.startedAt) }));
+  if (prices.some(({ at }: { at: number }) => !Number.isFinite(at) || (at > now && at - now <= APIFY_PILOT_TIMEOUT_SECS * 1000))) throw pilotBlocked();
+  const active = prices.filter(({ at }: { at: number }) => at <= now).sort((a: any, b: any) => b.at - a.at);
+  const policyNow = active[0]?.price;
+  const minimum = policyNow?.minimalMaxTotalChargeUsd;
+  if (!policyNow || active[0]?.at === active[1]?.at || policyNow.pricingModel !== 'PAY_PER_EVENT' || policyNow.isPPEPlatformUsagePaidByUser !== false ||
+    (minimum != null && (typeof minimum !== 'number' || !Number.isFinite(minimum) || minimum < 0 || minimum > cap))) throw pilotBlocked();
+  return info.id;
+}
+
 /** Starts an Apify actor run and returns the job the search row will keep. */
-export async function startApifySearch(brief: SourcingBrief, fetchLimit: number): Promise<ApifyJob> {
-  const cfg = config();
-  if (!cfg) throw new SourcingNotConfiguredError();
+async function startApifySearch(cfg: ProviderConfig, brief: SourcingBrief, fetchLimit: number, cap?: number): Promise<ApifyJob> {
   const actor = (cfg.actorId || 'harvestapi~linkedin-profile-search').replace(/\//g, '~');
-  const json = await apifyFetch(apifyApi(cfg, `/acts/${encodeURIComponent(actor)}/runs`), {
-    method: 'POST',
-    body: JSON.stringify(apifyInput(brief, fetchLimit)),
-  });
+  let json: any;
+  if (cap === undefined) {
+    json = await apifyFetch(apifyApi(cfg, `/acts/${encodeURIComponent(actor)}/runs`), {
+      method: 'POST',
+      body: JSON.stringify(apifyInput(brief, fetchLimit)),
+    });
+  } else {
+    const actorId = await verifyApifyPilot(cfg, actor, cap);
+    const base = cfg.endpoint.replace(/\/$/, '');
+    const policy = { method: 'POST', redirect: 'error' as const, headers: { Authorization: `Bearer ${cfg.token}` } };
+    const query = new URLSearchParams({ maxTotalChargeUsd: String(cap), timeout: String(APIFY_PILOT_TIMEOUT_SECS), restartOnError: 'false', forcePermissionLevel: 'LIMITED_PERMISSIONS' });
+    const uncertain = () => new SourcingRequestError('رسید اجرای محدود تأیید نشد. پیش از هر تلاش دوباره، وضعیت اجرا را در پنل اپافی بررسی کنید.', 502, 'APIFY_PILOT_RUN_UNCERTAIN');
+    try {
+      json = await apifyFetch(`${base}/actors/${encodeURIComponent(actorId)}/runs?${query}`, {
+        ...policy,
+        body: JSON.stringify(apifyInput(brief, fetchLimit)),
+      });
+    } catch {
+      // A transport failure can come after the provider accepted the POST. Never replay it.
+      throw uncertain();
+    }
+    const run = json?.data;
+    if (!run?.id || !run?.defaultDatasetId || run.actId !== actorId || run.standby != null ||
+      run.pricingInfo?.pricingModel !== 'PAY_PER_EVENT' || run.pricingInfo?.isPPEPlatformUsagePaidByUser !== false ||
+      run.options?.isMaxTotalChargeUsdSetByUser !== true ||
+      typeof run.options.maxTotalChargeUsd !== 'number' || !Number.isFinite(run.options.maxTotalChargeUsd) ||
+      run.options.maxTotalChargeUsd <= 0 || run.options.maxTotalChargeUsd > cap ||
+      typeof run.options.timeoutSecs !== 'number' || !Number.isFinite(run.options.timeoutSecs) ||
+      run.options.timeoutSecs <= 0 || run.options.timeoutSecs > APIFY_PILOT_TIMEOUT_SECS || run.options.restartOnError !== false) {
+      if (typeof run?.id === 'string' && /^[\w-]+$/.test(run.id)) {
+        // Request abort once, but never claim no charge from an ambiguous receipt.
+        await apifyFetch(`${base}/actor-runs/${encodeURIComponent(run.id)}/abort`, policy).catch(() => undefined);
+      }
+      throw uncertain();
+    }
+  }
   const run = json?.data;
   if (!run?.id || !run?.defaultDatasetId) {
     throw new SourcingRequestError('اپافی اجرای جست‌وجو را شروع نکرد (پاسخ ناقص بود).', 502);
@@ -363,6 +447,7 @@ export async function startApifySearch(brief: SourcingBrief, fetchLimit: number)
     startedAtISO: new Date().toISOString(),
     fetchLimit,
     openToWorkOnly: brief.openToWorkOnly,
+    ...(cap === undefined ? {} : { apifyPilotCapUsd: cap }),
   };
 }
 
@@ -560,11 +645,13 @@ export async function startSearch(brief: SourcingBrief, opts: SearchOptions = {}
   const cfg = config();
   if (!cfg) throw new SourcingNotConfiguredError();
   const limit = Math.min(50, Math.max(1, opts.limit || 25));
+  const cap = validateApifyPilotCapUsd(opts.apifyPilotCapUsd);
+  if (cfg.kind !== 'apify' && cap !== undefined) throw pilotBlocked();
   if (cfg.kind === 'apify') {
     // «Open to work» cannot be filtered at the provider, so ask for more and keep
     // the reported ones: 4× the wanted number, capped to keep the run cheap.
-    const fetchLimit = Math.min(200, Math.max(limit, limit * 4));
-    return { state: 'pending', job: await startApifySearch(brief, fetchLimit) };
+    const fetchLimit = cap === undefined ? Math.min(200, Math.max(limit, limit * 4)) : Math.min(5, limit);
+    return { state: 'pending', job: await startApifySearch(cfg, brief, fetchLimit, cap) };
   }
   const found = await searchProfiles(brief, { ...opts, limit });
   return { state: 'done', items: found.items, total: found.total, notes: found.notes ?? null };

@@ -4,8 +4,8 @@
  *
  * What it proves:
  *   • a shared mailbox/line is verified before it is stored and never echoed;
- *   • a workspace with no credentials of its own really sends through them;
- *   • the workspace's own account always wins, and removing it falls back again;
+ *   • shared email requires an explicit opt-in; SMS keeps its original behavior;
+ *   • disconnect stops both the workspace and shared mailbox for pending reminders;
  *   • the settings page says which account sends (`active` / `source`), so a
  *     tenant never believes it owns somebody else's mailbox;
  *   • with nothing configured the answer is an honest «not configured», and
@@ -104,6 +104,7 @@ async function main() {
   if (!fs.existsSync(dist)) throw new Error('Run `npm run build` first.');
   const sharedSmtp = await mockSmtp();
   const ownSmtp = await mockSmtp();
+  const otherSmtp = await mockSmtp();
   const sms = await mockKavenegar();
   const smsBase = `http://127.0.0.1:${(sms.address() as any).port}`;
   const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'hv-cred-'));
@@ -118,6 +119,8 @@ async function main() {
     ADMIN_EMAILS: 'owner@example.com',
     KAVENEGAR_API_BASE: smsBase,
     SMSIR_API_BASE: smsBase,
+    INTERVIEW_REMINDERS: 'off',
+    INTERVIEW_REMINDER_HOURS: '72',
   } as NodeJS.ProcessEnv;
   // Nothing may arrive through the environment: the panel is the only source.
   for (const k of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM', 'SMS_API_KEY', 'SMS_SENDER', 'KAVENEGAR_API_KEY', 'SMSIR_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'AI_PROVIDER']) delete env[k];
@@ -152,6 +155,8 @@ async function main() {
       password: 'Owner12345',
     });
     const A = owner.json.token as string;
+    const B = (await call('POST', '/api/auth/signup', null, { orgName: 'شرکت ب', name: 'مدیر ب', email: 'owner-b@example.com', password: 'OwnerB12345' })).json.token as string;
+    assert(Boolean(B), 'a second independent workspace exists');
     assert(Boolean(A) && owner.json.user?.platformAdmin === true, 'the ADMIN_EMAILS owner is platform admin');
 
     // ---------------------------------------------------------- registry ----
@@ -189,14 +194,24 @@ async function main() {
     assert(!JSON.stringify(saved.json).includes('shared-secret-1'), 'the shared SMTP password is never returned');
     assert(saved.json.email.fromAddress === 'hr@example.com' && saved.json.email.hasPassword === true, 'the panel shows the address and that a password is stored');
 
-    // ---------------------------------------- the workspace sends through it ----
+    // Consent defaults off even when the operator has a shared sender.
     const status = await call('GET', '/api/integrations/status', A);
-    assert(status.json.email?.configured === false && status.json.email?.active === true, 'a workspace without its own mailbox can still send');
-    assert(status.json.email?.source === 'shared' && status.json.email?.effectiveFromAddress === 'hr@example.com', 'the settings page says the platform mailbox sends', JSON.stringify(status.json.email?.source));
+    assert(status.json.email?.configured === false && status.json.email?.active === false && status.json.email?.allowSharedEmail === false, 'a workspace never inherits shared email by default');
+    assert(status.json.email?.source === null && status.json.email?.effectiveFromAddress === null, 'the untouched workspace has no effective sender');
+    const beforeOptIn = await call('POST', '/api/integrations/email/send', A, { to: 'candidate@example.com', subject: 'دعوت به مصاحبه', body: 'این نباید برود.' });
+    assert(beforeOptIn.status === 409 && sharedSmtp.messages.length === 0, 'default blocks sending without opening the shared transport');
+    assert((await call('PUT', '/api/integrations/email/fallback', A, { enabled: 'true' })).status === 400, 'fallback cannot be enabled through implicit truthy values');
+
+    const consent = await call('PUT', '/api/integrations/email/fallback', A, { enabled: true });
+    assert(consent.status === 200 && consent.json.email.allowSharedEmail && consent.json.email.source === 'shared' && consent.json.email.effectiveFromAddress === 'hr@example.com', 'explicit workspace opt-in activates the identified shared sender');
+    assert(!(await call('GET', '/api/integrations/status', B)).json.email.active, 'A opting in does not affect B');
+    const verified = await call('POST', '/api/integrations/email/test', A, {});
+    assert(verified.status === 200 && verified.json.scope === 'connection' && verified.json.source === 'shared' && verified.json.fromAddress === 'hr@example.com' && sharedSmtp.messages.length === 0, 'the probe identifies its source, tests only connection, and sends nothing');
 
     const sent = await call('POST', '/api/integrations/email/send', A, { to: 'candidate@example.com', subject: 'دعوت به مصاحبه', body: 'سلام، برای مصاحبه دعوتید.' });
-    assert(sent.status === 200, 'the e-mail goes out through the shared mailbox', `${sent.status} ${JSON.stringify(sent.json?.error || '')}`);
-    assert(sharedSmtp.messages.length === 1 && /candidate@example\.com/.test(sharedSmtp.messages[0]), 'the message really reached the shared SMTP server', String(sharedSmtp.messages.length));
+    assert(sent.status === 200, 'the e-mail goes out through the explicitly enabled shared mailbox', String(sent.status));
+    const sharedHeaders = sharedSmtp.messages[0]?.split('\r\n\r\n')[0] || '';
+    assert(sharedSmtp.messages.length === 1 && /To: candidate@example\.com/i.test(sharedHeaders) && /From:[\s\S]*?<hr@example\.com>/i.test(sharedHeaders) && /Reply-To: jobs@example\.com/i.test(sharedHeaders), 'the mock SMTP sink records the intended recipient, shared From and Reply-To');
 
     // ---------------------------------------------- the workspace's own wins ----
     const ownPort = (ownSmtp.server.address() as any).port;
@@ -216,9 +231,40 @@ async function main() {
     await call('POST', '/api/integrations/email/send', A, { to: 'second@example.com', subject: 'سلام', body: 'از حساب خودمان.' });
     assert(ownSmtp.messages.length === 1 && sharedSmtp.messages.length === 1, 'the second message left through the workspace mailbox only', `${ownSmtp.messages.length}/${sharedSmtp.messages.length}`);
 
-    // ------------------------------------------------ removing the fallback ----
+    const bSmtp = (otherSmtp.server.address() as net.AddressInfo).port;
+    const ownB = await call('PUT', '/api/integrations/email', B, {
+      host: '127.0.0.1', port: bSmtp, secure: false, username: 'hr-b@example.com', password: 'fictional-b-secret',
+      fromName: 'شرکت ب', fromAddress: 'hr-b@example.com', replyTo: 'reply-b@example.com',
+    });
+    assert(ownB.status === 200 && ownB.json.email.source === 'workspace', 'B connects its own independent mailbox');
+
+    const nextDay = new Date(Date.now() + 86_400_000);
+    const date = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Tehran' }).format(nextDay);
+    const schedule = async (token: string, suffix: string) => {
+      const org = (await call('GET', '/api/org', token)).json.org;
+      const departmentId = org.departments[0].id;
+      const roleTitle = 'کارشناس شبکه ' + suffix;
+      const template = await call('POST', '/api/jobs/template', token, { departmentId, roleTitle });
+      const job = (await call('POST', '/api/jobs', token, { departmentId, roleTitle, criteriaSource: 'template', understanding: template.json.understanding })).json.job;
+      return call('POST', '/api/interviews', token, { jobId: job.id, title: 'یادآوری تست ' + suffix, date, time: '10:30', durationMin: 30,
+        candidateName: 'کارجوی آزمایشی ' + suffix, candidateEmail: 'queued-' + suffix + '@example.com', sendInvite: false, withMeet: false });
+    };
+    const [queuedA, queuedB] = await Promise.all([schedule(A, 'a'), schedule(B, 'b')]);
+    assert(queuedA.status === 200 && queuedB.status === 200, 'both workspaces have a pending, fictional interview reminder', `${queuedA.status}/${queuedB.status}`);
+
+    // Disconnect opts out of both mailboxes, even if it had previously opted in.
     const removedOwn = await call('DELETE', '/api/integrations/email', A);
-    assert(removedOwn.status === 200 && removedOwn.json.email.configured === false && removedOwn.json.email.active === true, 'after disconnecting its own mailbox the workspace falls back to the shared one again', JSON.stringify(removedOwn.json.email?.source));
+    assert(removedOwn.status === 200 && removedOwn.json.email.configured === false && removedOwn.json.email.active === false && removedOwn.json.email.allowSharedEmail === false, 'disconnect clears both the company connection and previous fallback consent');
+    const blockedRun = await call('POST', '/api/interviews/reminders', A, {});
+    assert(blockedRun.status === 200 && blockedRun.json.reminders.sent === 0 && blockedRun.json.reminders.skipped.some((s: any) => s.interviewId === queuedA.json.interview?.id), 'queued reminder is visibly skipped while company A is disconnected');
+    assert(sharedSmtp.messages.length === 1 && ownSmtp.messages.length === 1, 'disconnect sends nothing to either A or shared SMTP');
+    const bRun = await call('POST', '/api/interviews/reminders', B, {});
+    const bHeaders = otherSmtp.messages[0]?.split('\r\n\r\n')[0] || '';
+    assert(bRun.status === 200 && bRun.json.reminders.sent === 1 && /From:[\s\S]*?<hr-b@example\.com>/i.test(bHeaders) && /Reply-To: reply-b@example\.com/i.test(bHeaders) && /To: queued-b@example\.com/i.test(bHeaders), 'queued B reminder still uses only B’s sender and reply-to');
+    const enabledAgain = await call('PUT', '/api/integrations/email/fallback', A, { enabled: true });
+    const allowedRun = await call('POST', '/api/interviews/reminders', A, {});
+    assert(enabledAgain.status === 200 && allowedRun.json.reminders.sent === 1 && sharedSmtp.messages.length === 2, 'only a new explicit opt-in lets A’s pending reminder use the shared sender');
+    assert((await call('POST', '/api/interviews/reminders', A, {})).json.reminders.sent === 0, 'the successfully sent reminder is not delivered twice');
 
     const removedShared = await call('DELETE', '/api/admin/connections/email', A);
     assert(removedShared.status === 200 && removedShared.json.email.configured === false, 'the shared mailbox can be removed from the panel');
@@ -275,6 +321,7 @@ async function main() {
     await new Promise((r) => setTimeout(r, 300));
     sharedSmtp.server.close();
     ownSmtp.server.close();
+    otherSmtp.server.close();
     sms.close();
     fs.rmSync(DATA, { recursive: true, force: true });
   }

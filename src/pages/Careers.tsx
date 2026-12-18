@@ -32,6 +32,20 @@ const TYPE_LABEL: Record<PortalLang, Record<EmploymentType, string>> = {
 
 const MAX_MB = 8;
 
+const isMissing = (status: number | null) => status === 404 || status === 410;
+
+/** Reload just the failed read, not the browser URL or any application. */
+function CareerLoadError({ lang, retry }: { lang: PortalLang; retry: () => void }) {
+  return (
+    <div role="alert" className="hv-card p-8 text-center max-w-lg mx-auto">
+      <AlertTriangle className="w-7 h-7 text-ink-4 mx-auto mb-3" strokeWidth={1.6} />
+      <h1 className="text-[17px] font-bold text-ink">{t(lang, 'loadErrorTitle')}</h1>
+      <p className="text-[13px] text-ink-3 mt-2">{t(lang, 'loadErrorNote')}</p>
+      <Button variant="secondary" className="mt-4" onClick={retry}>{t(lang, 'retryLoad')}</Button>
+    </div>
+  );
+}
+
 /**
  * «پورتال شغلی» — the page a stranger sees, with no account and no app.
  *
@@ -43,30 +57,36 @@ const MAX_MB = 8;
  * — the English version when HR wrote one, the original otherwise, said plainly.
  */
 export default function Careers({ slug, jobId }: { slug: string; jobId?: string }) {
-  const pageQ = useAsync(() => api.careers.page(slug), [slug]);
+  // A different employer must never render old results or form data while loading.
+  return <CareerPortal key={slug} slug={slug} jobId={jobId} />;
+}
+function CareerPortal({ slug, jobId }: { slug: string; jobId?: string }) {
+  const pageQ = useAsync((signal) => api.careers.page(slug, signal), [slug]);
   const { search } = useLocation();
   // A colleague's referral code must survive the step from the list to the job.
   const params = new URLSearchParams(search);
   const ref = params.get('ref') || '';
   const portal = pageQ.data?.portal;
   const asked = params.get('lang');
-  const lang: PortalLang = portal?.languages.includes(asked as PortalLang) ? (asked as PortalLang) : portal?.defaultLang || 'fa';
+  const lang: PortalLang = portal
+    ? (portal.languages.includes(asked as PortalLang) ? (asked as PortalLang) : portal.defaultLang)
+    : (asked === 'en' ? 'en' : 'fa');
   useTitle(jobId ? t(lang, 'portal') : pageQ.data?.org.name || t(lang, 'portal'));
 
   const shell = {
     lang,
-    languages: portal?.languages || (['fa'] as PortalLang[]),
+    languages: portal?.languages || [lang],
     orgName: pageQ.data?.org.name,
     branding: pageQ.data?.org.branding || null,
   };
 
+  if (pageQ.error && !isMissing(pageQ.errorStatus)) return <Shell {...shell}><CareerLoadError lang={lang} retry={pageQ.reload} /></Shell>;
   if (pageQ.error) {
     return (
       <Shell {...shell}>
         <div className="hv-card p-10 text-center max-w-lg mx-auto">
           <BriefcaseBusiness className="w-8 h-8 text-ink-4 mx-auto mb-3" strokeWidth={1.6} />
           <h1 className="text-[17px] font-bold text-ink">{t(lang, 'notFoundTitle')}</h1>
-          <p className="text-[13px] text-ink-3 mt-2 leading-relaxed">{pageQ.error}</p>
           <p className="text-[12px] text-ink-4 mt-3">{t(lang, 'notFoundNote')}</p>
         </div>
       </Shell>
@@ -87,6 +107,7 @@ export default function Careers({ slug, jobId }: { slug: string; jobId?: string 
   if (jobId)
     return (
       <JobPage
+        key={jobId}
         slug={slug}
         jobId={jobId}
         orgName={org.name}
@@ -100,8 +121,10 @@ export default function Careers({ slug, jobId }: { slug: string; jobId?: string 
 
   const linkFor = (id: string) => {
     const qs = new URLSearchParams();
-    if (ref) qs.set('ref', ref);
-    if (lang !== (portal?.defaultLang || 'fa')) qs.set('lang', lang);
+    for (const [key, value] of params) {
+      if (key !== 'lang') qs.append(key, value);
+    }
+    if (asked === lang || lang !== (portal?.defaultLang || 'fa')) qs.set('lang', lang);
     const q = qs.toString();
     return `/careers/${slug}/jobs/${id}${q ? `?${q}` : ''}`;
   };
@@ -273,17 +296,21 @@ function JobPage({
   eeoEnabled: boolean;
   branding?: PublicOrgBranding | null;
 }) {
-  const jobQ = useAsync(() => api.careers.job(slug, jobId), [slug, jobId]);
+  const jobQ = useAsync((signal) => api.careers.job(slug, jobId, signal), [slug, jobId]);
+  const { search } = useLocation();
+  const allRolesUrl = `/careers/${slug}${search}`;
   const job = jobQ.data?.job;
   const [sent, setSent] = useState<{ message: string } | null>(null);
 
+  if (jobQ.error && !isMissing(jobQ.errorStatus)) {
+    return <Shell lang={lang} languages={languages} orgName={orgName} branding={branding}><CareerLoadError lang={lang} retry={jobQ.reload} /></Shell>;
+  }
   if (jobQ.error) {
     return (
       <Shell lang={lang} languages={languages} orgName={orgName} branding={branding}>
         <div className="hv-card p-8 text-center">
           <p className="text-[14px] font-bold text-ink">{t(lang, 'jobClosedTitle')}</p>
-          <p className="text-[13px] text-ink-3 mt-2">{jobQ.error}</p>
-          <Button variant="secondary" className="mt-4" onClick={() => navigate(`/careers/${slug}`)}>
+          <Button variant="secondary" className="mt-4" onClick={() => navigate(allRolesUrl)}>
             {t(lang, 'allRoles')}
           </Button>
         </div>
@@ -307,7 +334,7 @@ function JobPage({
     <Shell lang={lang} languages={languages} orgName={orgName} branding={branding}>
       <button
         type="button"
-        onClick={() => navigate(`/careers/${slug}`)}
+        onClick={() => navigate(allRolesUrl)}
         className="inline-flex items-center gap-1.5 text-[13px] text-ink-3 hover:text-ink-2 mb-4"
       >
         <ArrowRight className="w-4 h-4" strokeWidth={2} />
@@ -418,7 +445,7 @@ function JobPage({
               <p className="text-[13px] text-ink-2 mt-2 leading-relaxed">
                 {job.applyByJalali ? t(lang, 'expiredWithDate', { date: job.applyByJalali }) : t(lang, 'expiredNoDate')} {t(lang, 'expiredLookAround')}
               </p>
-              <Button variant="secondary" className="mt-4" onClick={() => navigate(`/careers/${slug}`)}>
+              <Button variant="secondary" className="mt-4" onClick={() => navigate(allRolesUrl)}>
                 {t(lang, 'allRoles')}
               </Button>
             </div>
@@ -510,7 +537,8 @@ function ApplyForm({
       const res = await api.careers.apply(slug, job.id, body);
       onSent(res.message);
     } catch (err: any) {
-      setError(err?.message || t(lang, 'errGeneric'));
+      const unconfirmed = err?.status === 0 || err?.status >= 500 || err?.code === 'APPLICATION_PENDING';
+      setError(unconfirmed ? t(lang, 'errPending') : err?.message || t(lang, 'errGeneric'));
     } finally {
       setBusy(false);
     }

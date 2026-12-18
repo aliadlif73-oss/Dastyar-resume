@@ -34,7 +34,7 @@ export default function Schedule({ token }: { token: string }) {
     try {
       const r = await api.scheduling.public.book(token, picked);
       setLink(r.link);
-      toast('زمان شما ثبت شد و دعوت‌نامه فرستاده شد.');
+      toast('زمان مصاحبه ثبت شد.');
     } catch (err: any) {
       toast(err?.message || 'ثبت زمان ممکن نشد.', 'error');
       // A slot may have been taken while this page was open: refresh the list.
@@ -44,6 +44,8 @@ export default function Schedule({ token }: { token: string }) {
       setBusy(false);
     }
   };
+
+  const bookedSlot = link?.slots.find((slot) => slot.taken);
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col" dir="rtl">
@@ -91,7 +93,12 @@ export default function Schedule({ token }: { token: string }) {
 
               {link.status === 'booked' && (
                 <Callout tone="brand" icon={CheckCircle2} className="mt-5">
-                  زمان شما ثبت شد و دعوت‌نامه برایتان فرستاده شد. اگر نیاز به تغییر دارید، به همان ایمیل پاسخ دهید.
+                  <p>زمان مصاحبه ثبت شد{bookedSlot ? `: ${bookedSlot.date}، ساعت ${bookedSlot.time} به وقت تهران.` : '.'}</p>
+                  <p>
+                    {link.inviteStatus === 'submitted'
+                      ? 'دعوت‌نامه به سرویس ارسال تحویل شد. اگر آن را دریافت نکردید، با واحد منابع انسانی تماس بگیرید.'
+                      : 'ارسال دعوت‌نامه تأیید نشده است. برای دریافت جزئیات یا تغییر زمان با واحد منابع انسانی هماهنگ کنید.'}
+                  </p>
                 </Callout>
               )}
 

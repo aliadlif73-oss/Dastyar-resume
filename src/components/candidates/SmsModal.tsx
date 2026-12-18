@@ -56,7 +56,7 @@ export function SmsModal({
     try {
       const res = await api.integrations.sendSms({ resumeId: record.id, text: text.trim() });
       setLast(res.sms);
-      toast(`پیامک برای ${toPersianDigits(phone)} فرستاده شد.`);
+      toast(`درخواست پیامک برای ${toPersianDigits(phone)} ثبت شد؛ تحویل هنوز تأیید نشده.`);
       emitChange('resumes');
       emitChange('activity');
       onSent?.();
@@ -89,7 +89,7 @@ export function SmsModal({
       <div className="space-y-4">
         {configured === false && (
           <Callout tone="warning">
-            هنوز سرویس پیامک وصل نشده است. از «تنظیمات ← اتصال‌ها» خط و کلید API کاوه‌نگار یا sms.ir را وارد کنید؛ پس از آن
+            هنوز سرویس پیامک وصل نشده است. از «تنظیمات ← اتصال‌ها» اطلاعات پنل پیامکی سازمان را وارد کنید؛ پس از آن
             پیامک از همین‌جا فرستاده می‌شود.
           </Callout>
         )}
@@ -116,7 +116,7 @@ export function SmsModal({
         />
         {last && (
           <p className="text-[12px] text-ink-3">
-            آخرین ارسال: {faRelative(last.sentAtISO)} — {last.status === 'sent' ? 'موفق' : last.error || 'ناموفق'}
+            آخرین ارسال: {faRelative(last.sentAtISO)} — {last.status === 'sent' ? 'پذیرفته‌شده توسط سرویس' : last.error || 'ناموفق'}
           </p>
         )}
         <p className="text-[11.5px] text-ink-4 leading-relaxed">

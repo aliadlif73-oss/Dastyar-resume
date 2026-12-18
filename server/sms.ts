@@ -1,6 +1,6 @@
 /**
  * «پیامک سازمان» — sending a text to a candidate through the workspace's own
- * Iranian gateway (Kavenegar or sms.ir).
+ * Iranian gateway (Kavenegar, sms.ir or Meli Payamak).
  *
  * Why a separate channel from e-mail: in Iran a large share of candidates never
  * check e-mail, so a hiring product that cannot text them is a demo, not a tool.
@@ -53,7 +53,8 @@ export function normalizeIranMobile(raw: unknown): string | null {
 
 export function isSmsConfigured(secrets: OrgSecrets): boolean {
   const s = secrets.sms;
-  return Boolean(s && s.provider && s.sender && s.apiKeyEnc && decryptSecret(s.apiKeyEnc));
+  return Boolean(s && s.provider && s.sender && s.apiKeyEnc && decryptSecret(s.apiKeyEnc)
+    && (s.provider !== 'melipayamak' || (s.usernameEnc && decryptSecret(s.usernameEnc))));
 }
 
 export function smsStatus(secrets: OrgSecrets): SmsSettingsPublic {
@@ -78,6 +79,7 @@ export function smsStatus(secrets: OrgSecrets): SmsSettingsPublic {
     provider: s.provider,
     sender: s.sender,
     hasApiKey: Boolean(s.apiKeyEnc),
+    hasUsername: Boolean(s.usernameEnc),
     lastTestAtISO: s.lastTestAtISO ?? null,
     lastTestOk: s.lastTestOk ?? null,
     lastError: s.lastError ?? null,
@@ -86,21 +88,33 @@ export function smsStatus(secrets: OrgSecrets): SmsSettingsPublic {
 
 /** Validates what the panel sent, before anything is stored or called. */
 export function prepareSmsSettings(input: SmsSettingsInput, previous: OrgSecrets['sms'] | undefined): NonNullable<OrgSecrets['sms']> {
-  const provider: SmsProvider = input.provider === 'smsir' ? 'smsir' : input.provider === 'kavenegar' ? 'kavenegar' : ('' as SmsProvider);
-  if (!provider) throw new SmsRequestError('سرویس پیامک را انتخاب کنید (کاوه‌نگار یا sms.ir).');
+  const provider = input.provider;
+  if (provider !== 'smsir' && provider !== 'kavenegar' && provider !== 'melipayamak') {
+    throw new SmsRequestError('سرویس پیامک را انتخاب کنید.');
+  }
   const sender = String(input.sender || '').trim();
-  if (!/^(\+?\d{3,14}|[A-Za-z0-9._-]{2,20})$/.test(sender)) {
+  if (!(provider === 'melipayamak' ? /^\d{3,20}$/ : /^(\+?\d{3,14}|[A-Za-z0-9._-]{2,20})$/).test(sender)) {
     throw new SmsRequestError('شمارهٔ خط فرستنده معتبر نیست (مثلاً 10004346 یا 3000…).');
   }
+  // An unchanged provider can reuse its own key; never forward a key from a different provider.
+  const stored = previous?.provider === provider ? previous : undefined;
   const key = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
-  if (!key && !previous?.apiKeyEnc) throw new SmsRequestError('کلید API سرویس پیامک را وارد کنید.');
+  const username = typeof input.username === 'string' ? input.username.trim() : '';
+  if (!key && !stored?.apiKeyEnc) throw new SmsRequestError('کلید API سرویس پیامک را وارد کنید.');
+  if (provider === 'melipayamak') {
+    if (!username && !stored?.usernameEnc) throw new SmsRequestError('نام کاربری پنل ملی‌پیامک را وارد کنید.');
+    if (username && !key && username !== decryptSecret(stored?.usernameEnc ?? '')) {
+      throw new SmsRequestError('برای تغییر نام کاربری، کلید API همان حساب ملی‌پیامک را هم وارد کنید.');
+    }
+  }
   return {
     provider,
     sender,
-    apiKeyEnc: key ? encryptSecret(key) : previous!.apiKeyEnc,
-    lastTestAtISO: previous?.lastTestAtISO ?? null,
-    lastTestOk: previous?.lastTestOk ?? null,
-    lastError: previous?.lastError ?? null,
+    apiKeyEnc: key ? encryptSecret(key) : stored!.apiKeyEnc,
+    ...(provider === 'melipayamak' ? { usernameEnc: username ? encryptSecret(username) : stored?.usernameEnc } : {}),
+    lastTestAtISO: stored?.lastTestAtISO ?? null,
+    lastTestOk: stored?.lastTestOk ?? null,
+    lastError: stored?.lastError ?? null,
   };
 }
 
@@ -111,6 +125,55 @@ function describe(provider: SmsProvider, key: string): { url: string; headers: R
         url: `${kavenegarBase()}/v1/${encodeURIComponent(key)}/sms/send.json`,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       };
+}
+
+// Official HTTPS REST API: melipayamak.com/api/getcredit and /api/sendsimplesms2/.
+function meliBase(): string {
+  return (process.env.MELIPAYAMAK_API_BASE || 'https://rest.payamak-panel.com').replace(/\/$/, '');
+}
+
+function meliError(detail: unknown, httpStatus: number): string {
+  const code = String(detail ?? '').trim();
+  if (code === '-110' || code === '0' || httpStatus === 401 || httpStatus === 403) {
+    return 'نام کاربری یا کلید API ملی‌پیامک پذیرفته نشد؛ کلید اختصاصی پنل را وارد کنید، نه رمز ورود.';
+  }
+  if (code === '-109') return 'ملی‌پیامک به IP مجاز نیاز دارد؛ تنظیمات وب‌سرویس حساب و IP خروجی میزبان را بررسی کنید.';
+  if (code === '-108') return 'ملی‌پیامک IP میزبان را موقتاً مسدود کرده است؛ پیش از تلاش دوباره پنل را بررسی کنید.';
+  if (code === '2') return 'اعتبار پنل ملی‌پیامک کافی نیست.';
+  if (code === '3' || code === '4' || httpStatus === 429) return 'محدودیت ارسال ملی‌پیامک فعال است.';
+  if (code === '5' || code === '9') return 'خط فرستنده برای ارسال وب‌سرویس ملی‌پیامک تأیید نشده است.';
+  if (code === '14') return 'ملی‌پیامک این متن را به دلیل داشتن لینک نپذیرفت.';
+  if (code === '35') return 'ملی‌پیامک ارسال با این خط را به گیرندهٔ فهرست مسدود نپذیرفت.';
+  // Never echo provider payloads. They may reflect credentials or candidate data.
+  return 'ملی‌پیامک درخواست را تأیید نکرد؛ گزارش وب‌سرویس پنل را بررسی کنید.';
+}
+
+async function meliRequest(
+  settings: NonNullable<OrgSecrets['sms']>,
+  key: string,
+  operation: 'GetCredit' | 'SendSMS',
+  fields: Record<string, string> = {}
+): Promise<{ status: number; ok: boolean; body: any }> {
+  const username = decryptSecret(settings.usernameEnc ?? '');
+  if (!username) throw new SmsRequestError('نام کاربری ملی‌پیامک ذخیره نشده یا خوانا نیست.');
+  let res: Response;
+  try {
+    res = await fetch(`${meliBase()}/api/SendSMS/${operation}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      // The provider field is named password, but must contain the dedicated API key.
+      body: new URLSearchParams({ username, password: key, ...fields }).toString(),
+      signal: AbortSignal.timeout(operation === 'GetCredit' ? 20_000 : 25_000),
+      redirect: 'error',
+    });
+  } catch {
+    // After a lost send response, do not retry automatically: the provider may have accepted it.
+    throw new SmsRequestError(operation === 'SendSMS'
+      ? 'نتیجهٔ ثبت پیامک در ملی‌پیامک مشخص نیست؛ پیش از ارسال دوباره گزارش پنل را بررسی کنید.'
+      : 'ارتباط با ملی‌پیامک برقرار نشد؛ شبکهٔ میزبان را بررسی کنید.');
+  }
+  const body = await res.json().catch(() => null);
+  return { status: res.status, ok: res.ok, body };
 }
 
 async function readJson(res: Response): Promise<any> {
@@ -127,6 +190,12 @@ export async function verifySms(settings: NonNullable<OrgSecrets['sms']>): Promi
   const key = decryptSecret(settings.apiKeyEnc);
   if (!key) return { ok: false, error: 'کلید API ذخیره‌شده خوانا نیست؛ دوباره واردش کنید.' };
   try {
+    if (settings.provider === 'melipayamak') {
+      const { ok, status, body } = await meliRequest(settings, key, 'GetCredit');
+      // Zero credit still proves connectivity; this is not a send or delivery check.
+      const good = ok && Number(body?.RetStatus) === 1 && /^\d+(?:\.\d+)?$/.test(String(body?.Value ?? '').trim());
+      return good ? { ok: true, error: null } : { ok: false, error: meliError(body?.Value, status) };
+    }
     if (settings.provider === 'smsir') {
       const res = await fetch(`${smsirBase()}/v1/credit`, {
         headers: { 'x-api-key': key, Accept: 'application/json' },
@@ -163,6 +232,15 @@ export async function sendSms(
   if (!to) throw new SmsRequestError('شمارهٔ موبایل گیرنده معتبر نیست (نمونه: ۰۹۱۲۱۲۳۴۵۶۷).');
   const text = String(input.text || '').trim().slice(0, 900);
   if (!text) throw new SmsRequestError('متن پیامک خالی است.');
+  if (settings.provider === 'melipayamak') {
+    const { ok, status, body } = await meliRequest(settings, key, 'SendSMS', { to, from: settings.sender, text, isFlash: 'false' });
+    const receipt = String(body?.Value ?? '').trim();
+    // Reject the provider's short numeric error codes even if HTTP itself succeeded.
+    if (!ok || Number(body?.RetStatus) !== 1 || !/^[1-9]\d{2,24}$/.test(receipt)) {
+      throw new SmsRequestError(meliError(body?.Value, status));
+    }
+    return { messageId: receipt };
+  }
   const { url, headers } = describe(settings.provider, key);
   try {
     const res = await fetch(url, {
@@ -190,6 +268,7 @@ export async function sendSms(
 
 /** Turns provider errors into a sentence a recruiter can act on. */
 export function friendlySmsError(err: any, status: number): string {
+  if (err instanceof SmsRequestError || err instanceof SmsNotConfiguredError) return err.message;
   const message = String(err?.message ?? err?.return?.message ?? err?.statusText ?? '').trim();
   const text = `${status} ${message} ${JSON.stringify(err ?? '').slice(0, 200)}`;
   if (/401|403|invalid api|apikey|کلید|unauthor/i.test(text)) return 'کلید API سرویس پیامک پذیرفته نشد؛ کلید را از پنل سرویس دوباره بگیرید.';

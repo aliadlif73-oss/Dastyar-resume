@@ -65,6 +65,7 @@ async function main() {
     DATA_DIR: DATA,
     APP_SECRET: 'room-api-secret-0123456789',
     INTERVIEW_REMINDERS: 'off',
+    ROOM_ICE_SERVERS: '',
   } as NodeJS.ProcessEnv;
   for (const k of ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'AI_PROVIDER', 'ADMIN_EMAILS', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI']) delete env[k];
   let child = spawn(process.execPath, [dist], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -256,7 +257,7 @@ async function main() {
       'so the browser only gets STUN servers',
       JSON.stringify(directRoom.json.room.iceServers)
     );
-    assert(directRoom.json.room.relayConfigured === false, 'and the page knows there is no relay');
+    assert(directRoom.json.room.relayConfigured === false && directRoom.json.room.relaySource === 'none', 'and the page knows there is no relay');
 
     const saved = await call('PUT', '/api/integrations/turn', A, {
       urls: 'turn:relay.example.ir:3478, turns:relay.example.ir:5349',
@@ -270,12 +271,12 @@ async function main() {
     const relayRoom = await call('GET', `/api/rooms/public/${token}`);
     const relayServers = relayRoom.json.room.iceServers as any[];
     const turnEntry = relayServers.find((s) => s.username);
-    assert(relayRoom.json.room.relayConfigured === true, 'the room now says a relay exists');
+    assert(relayRoom.json.room.relayConfigured === true && relayRoom.json.room.relaySource === 'company', 'the candidate sees the effective company relay');
     assert(Boolean(turnEntry && turnEntry.credential), 'the candidate gets an ephemeral credential', JSON.stringify(relayServers.map((s) => s.urls)));
     assert(String(turnEntry.username).endsWith(':candidate'), 'labelled for the candidate side', String(turnEntry.username));
     assert(!String(turnEntry.credential).includes('shared-secret'), 'which is derived, not the secret itself');
     const hostIce = (await call('GET', `/api/rooms/by-token/${token}`, A)).json.ice;
-    assert(hostIce?.relayConfigured === true, 'the host sees the same relay');
+    assert(hostIce?.relayConfigured === true && hostIce?.relaySource === 'company', 'the host sees the effective company relay');
     assert(String(hostIce.servers.find((x: any) => x.username)?.username).endsWith(':host'), 'with its own label', JSON.stringify(hostIce.servers.map((x: any) => x.username)));
 
     assert((await call('PUT', '/api/integrations/turn', A, { urls: 'http://not-a-turn', secret: 'x' })).status === 400, 'a non-TURN address is refused');

@@ -45,7 +45,7 @@ export async function exportJobToExcel(job: Job) {
     نام: candidateName(r),
     'وضعیت تکرار': r.novelty === 'duplicate' ? 'تکراری' : r.novelty === 'new' ? 'جدید' : 'نامشخص',
     'تکراری با': r.duplicateOf ? `${r.duplicateOf.roleTitle || 'همین دپارتمان'} — ${faDate(r.duplicateOf.createdAtISO)}` : '—',
-    'میزان تطابق': matchMeta(r.category).label,
+    'میزان تطابق': r.exportImport && !r.analysisHistory.length ? 'در انتظار تحلیل' : matchMeta(r.category).label,
     'درصد تطابق': r.category === 'UNJUDGEABLE' || r.category === 'ERROR' ? '' : r.score,
     'موتور تحلیل': r.engine === 'local' ? 'موتور محلی (غیرهوشمند)' : r.engine === 'ai' ? 'هوش مصنوعی' : '—',
     'آخرین سمت': r.facts?.lastRole || '—',
@@ -64,7 +64,7 @@ export async function exportJobToExcel(job: Job) {
     'تاریخ تصمیم': r.decidedAtISO ? faDate(r.decidedAtISO) : '—',
     'یادداشت تصمیم': r.decisionNote || '—',
     'بانک استعداد': r.inBank ? 'بله' : 'خیر',
-    منبع: r.source?.kind === 'linkedin' ? `LinkedIn (${r.source.profileUrl})` : 'بارگذاری رزومه',
+    منبع: r.source?.kind === 'linkedin' ? `LinkedIn (${r.source.profileUrl})` : r.exportImport?.board === 'jobvision' ? 'خروجی دستی جاب‌ویژن' : r.exportImport?.board === 'jobinja' ? 'خروجی دستی جابینجا' : 'بارگذاری رزومه',
     فایل: r.fileName,
   }));
   const sheet = XLSX.utils.json_to_sheet(rows);
